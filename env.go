@@ -178,8 +178,7 @@ func (m *manager) start() {
 	if err := m.launch(m.selected.Peek()); err != nil {
 		m.problem.Set(trMessage(err.Error()))
 	}
-	// The engine takes its lock a moment after it starts.
-	ui.Current().After(300*time.Millisecond, m.refresh)
+	m.refresh()
 }
 
 // delete removes the environment the question was about.
@@ -215,8 +214,8 @@ func openShare(e store.Env) {
 func (m *manager) chooseWorkdir() {
 	selected := m.selected.Peek()
 	m.choosePath(mygo.OpenDialogOptions{Directory: true, CreateDirectories: true, DefaultPath: m.workdir.Peek()},
-		func(c *ui.Context, path string) {
-			c.Post(func() {
+		func(path string) {
+			m.post(func() {
 				// Another environment may be on show by now.
 				if m.selected.Peek() == selected {
 					m.pickWorkdir(path)
@@ -575,12 +574,11 @@ func (m *manager) test() {
 		return
 	}
 	m.tested.Set(test{Busy: true})
-	c := ui.Current()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		result, err := engine.Test(ctx, out)
-		c.Post(func() {
+		m.post(func() {
 			// The field may have changed while the test ran.
 			if now, _ := m.proxySetting(); now != out {
 				m.tested.Set(test{})

@@ -16,11 +16,16 @@ func tr(zh string) string {
 	return zh
 }
 
-// trMessage translates what the engine reports, which may be "what: why".
+// trMessage translates what the engine reports, which may be "what: why",
+// with a number after "what", as in "what (HTTP 502)".
 func trMessage(message string) string {
 	parts := strings.Split(message, ": ")
 	for i, part := range parts {
-		parts[i] = tr(part)
+		what, code, found := strings.Cut(part, " (")
+		parts[i] = tr(what)
+		if found {
+			parts[i] += " (" + code
+		}
 	}
 	return strings.Join(parts, ": ")
 }
@@ -168,4 +173,21 @@ var translations = map[string]string{
 	"详见 base/ctl/setup.log": "see base/ctl/setup.log",
 	"校验清单里没有该镜像":            "The image is missing from the checksums",
 	"镜像校验不通过":               "The image failed verification",
+	"下载失败":                  "Download failed",
+	"环境已在运行":                "The environment is already running",
+	"环境不存在":                 "No such environment",
+	"需要名称":                  "Give it a name",
+	"请先停止环境":                "Stop the environment first",
+	"无法识别的代理格式":             "The proxy is not understood",
+	"代理不可用":                 "The proxy cannot be used",
+	"连接代理失败":                "Cannot reach the proxy",
+	"代理无响应":                 "The proxy does not answer",
+	"代理认证失败":                "The proxy refused the sign-in",
+	"代理不是 SOCKS5，或不接受此认证方式": "The proxy is not SOCKS5, or not with this sign-in",
+	"域名过长":                  "The domain name is too long",
+	"代理中断":                  "The proxy dropped the connection",
+	"代理拒绝连接":                "The proxy refused the connection",
+	"代理响应无效":                "The proxy's answer is not understood",
+	"DNS 查询失败":              "The DNS lookup failed",
+	"没有可用的地址":               "No address to be had",
 }

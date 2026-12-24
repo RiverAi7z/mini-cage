@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/png"
 	"os"
@@ -15,6 +16,9 @@ import (
 	"minicage/internal/engine"
 	"minicage/internal/store"
 )
+
+// A test has no app whose main thread to go to.
+func init() { onMain = func(fn func()) { fn() } }
 
 func shot(t *testing.T, tt *ui.Tester, name string) {
 	dir := os.Getenv("CAGE_SHOTS")
@@ -521,4 +525,50 @@ func TestSidebarMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	shot(t, tt, "sidebar")
+}
+
+// What was started goes on when its window is closed, and ends up in the next.
+func TestOutlivesTheWindow(t *testing.T) {
+	m, tt := start(t, "zh")
+	arrived := make(chan func(), 8)
+	old := onMain
+	onMain = func(fn func()) { arrived <- fn }
+	defer func() { onMain = old }()
+	deliver := func() {
+		t.Helper()
+		select {
+		case fn := <-arrived:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing arrived")
+		}
+	}
+	change := func() chan struct{} {
+		release := make(chan struct{})
+		m.changeCore(func(func(float64)) error { <-release; return errors.New("文件太大") })
+		return release
+	}
+
+	// No window when it ends.
+	release := change()
+	tt.Close()
+	close(release)
+	deliver()
+	if c := m.core.Peek(); c.Busy || c.Problem != "文件太大" {
+		t.Fatalf("closed: %+v", c)
+	}
+
+	// Another window open by the time it ends.
+	release = change()
+	next := ui.NewTester(m.view, 860, 580)
+	click(t, next, "设置")
+	close(release)
+	deliver()
+	next.Frame()
+	if c := m.core.Peek(); c.Busy {
+		t.Fatalf("reopened: %+v", c)
+	}
+	if _, ok := next.Find("文件太大"); !ok {
+		t.Error("the open window does not show what came of it")
+	}
 }

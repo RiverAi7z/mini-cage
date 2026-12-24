@@ -59,7 +59,7 @@ func readCore() core {
 }
 
 // changeCore runs what replaces mihomo, and shows what came of it.
-func (m *manager) changeCore(c *ui.Context, install func(report func(float64)) error) {
+func (m *manager) changeCore(install func(report func(float64)) error) {
 	was := m.core.Peek()
 	was.Busy, was.Percent, was.Problem = true, 0, ""
 	m.core.Set(was)
@@ -68,7 +68,7 @@ func (m *manager) changeCore(c *ui.Context, install func(report func(float64)) e
 		err := install(func(at float64) {
 			if percent := int(at * 100); percent != last {
 				last = percent
-				c.Post(func() {
+				m.post(func() {
 					now := m.core.Peek()
 					now.Percent = percent
 					m.core.Set(now)
@@ -79,21 +79,20 @@ func (m *manager) changeCore(c *ui.Context, install func(report func(float64)) e
 		if err != nil {
 			now.Problem = trMessage(err.Error())
 		}
-		c.Post(func() { m.core.Set(now) })
+		m.post(func() { m.core.Set(now) })
 	}()
 }
 
 // replaceMihomo asks for the file to run instead.
 func (m *manager) replaceMihomo() {
-	m.choosePath(mygo.OpenDialogOptions{}, func(c *ui.Context, path string) {
-		c.Post(func() {
-			m.changeCore(c, func(func(float64)) error { return engine.InstallMihomo(path) })
+	m.choosePath(mygo.OpenDialogOptions{}, func(path string) {
+		m.post(func() {
+			m.changeCore(func(func(float64)) error { return engine.InstallMihomo(path) })
 		})
 	})
 }
 
 func (m *manager) listReleases() {
-	c := ui.Current()
 	m.releases.Set(releases{Loading: true})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -108,7 +107,7 @@ func (m *manager) listReleases() {
 		} else if len(list) == 0 {
 			found.Problem = tr("没有可用的版本")
 		}
-		c.Post(func() { m.releases.Set(found) })
+		m.post(func() { m.releases.Set(found) })
 	}()
 }
 
@@ -139,9 +138,8 @@ func (m *manager) versions(anchor ui.Element) {
 				pickerLine(r.Version, func() bool { return m.core.Get().Version == r.Version }, func() {
 					tinted("shippingbox", 12, s.Palette.TextMuted)
 				}, r.Date.Format("2006-01-02")).OnClick(func() {
-					c := ui.Current()
 					m.listing.Set(false)
-					m.changeCore(c, func(report func(float64)) error {
+					m.changeCore(func(report func(float64)) error {
 						return engine.DownloadMihomo(context.Background(), r, report)
 					})
 				})

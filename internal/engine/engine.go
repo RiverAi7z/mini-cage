@@ -103,18 +103,33 @@ func Country(id string) string {
 	return ""
 }
 
-// Start launches the engine of an environment in the background.
+// lockedEnv tells an engine that its lock was taken for it, and is the first
+// of the extra files it was started with.
+const lockedEnv = "CAGE_LOCKED"
+
+// Start launches the engine of an environment in the background. From its
+// return the environment shows as starting.
 func Start(id string) error {
 	if store.Running(id) {
 		Focus(id)
 		return nil
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	dir := store.EnvDir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Taken here, not by the engine once it is up: there is no moment when it
+	// is on its way and looks stopped.
+	lock, err := store.Claim(id)
+	if errors.Is(err, store.ErrRunning) {
+		Focus(id)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer lock.Close() // the engine has its own copy
+	exe, err := os.Executable()
+	if err != nil {
 		return err
 	}
 	log, err := os.Create(filepath.Join(dir, "engine.log"))
@@ -122,14 +137,40 @@ func Start(id string) error {
 		return err
 	}
 	defer log.Close()
+	// What the last run left would be read as this one's.
+	for _, name := range []string{"engine.pid", "hold", filepath.Join("ctl", "ready"), filepath.Join("ctl", "stage")} {
+		os.Remove(filepath.Join(dir, name))
+	}
+	setStatus(id, StageBoot, "")
 	cmd := exec.Command(exe, "engine", id)
 	cmd.Stdout, cmd.Stderr = log, log
+	cmd.ExtraFiles = []*os.File{lock}
+	cmd.Env = append(os.Environ(), lockedEnv+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
+		setStatus(id, "", "")
 		return err
 	}
+	// Stop and Focus can reach it from now on.
+	writePID(dir, cmd.Process.Pid)
 	go cmd.Wait()
 	return nil
+}
+
+func writePID(dir string, pid int) {
+	os.WriteFile(filepath.Join(dir, "engine.pid"), []byte(strconv.Itoa(pid)), 0o600)
+}
+
+// claim is the engine's hold on its environment: the one Start handed over,
+// or its own when run by hand.
+func claim(id string) (*os.File, error) {
+	if os.Getenv(lockedEnv) == "" {
+		return store.Claim(id)
+	}
+	// The processes it starts in turn must not keep the environment taken.
+	os.Unsetenv(lockedEnv)
+	syscall.CloseOnExec(3)
+	return os.NewFile(3, "engine.lock"), nil
 }
 
 // The signals a running environment is told things with.
@@ -174,14 +215,12 @@ func Run(id string) error {
 	resume, focus := make(chan os.Signal, 1), make(chan os.Signal, 1)
 	signal.Notify(resume, signalResume)
 	signal.Notify(focus, signalFocus)
-	lock, err := store.Lock(filepath.Join(dir, "engine.lock"), false)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return errors.New("环境已在运行")
-	} else if err != nil {
+	lock, err := claim(id)
+	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	os.WriteFile(filepath.Join(dir, "engine.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	writePID(dir, os.Getpid())
 
 	// SIGTERM stops whatever child is running; the deferred cleanup follows.
 	ctx, stop := signal.NotifyContext(context.Background(), signalStop, syscall.SIGINT)

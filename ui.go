@@ -96,6 +96,8 @@ const (
 
 type manager struct {
 	window *mygo.Window
+	// screen is the view of the window that is open, nil while none is.
+	screen *ui.Context
 	// fetchReleases asks GitHub for versions of mihomo.
 	fetchReleases func(context.Context) ([]engine.Release, error)
 	// appear sets how the app looks: "light", "dark" or "" for the Mac's way.
@@ -160,6 +162,22 @@ func newManager() *manager {
 }
 
 func (m *manager) refresh() { m.rows.Set(load()) }
+
+// onMain runs fn on the main thread; a test has no app to ask that of.
+var onMain = mygo.RunOnMain
+
+// post hands the outcome of work done in the background to the main thread.
+// The window that asked may be closed by then, and what a closed one is sent
+// is dropped: it goes to the one now open, or is applied for the next.
+func (m *manager) post(fn func()) {
+	onMain(func() {
+		if m.screen != nil {
+			m.screen.Post(fn)
+		} else {
+			fn()
+		}
+	})
+}
 
 func appear(appearance string) {
 	source := mygo.ThemeSystem
@@ -277,13 +295,12 @@ func nodeMark(n store.Node, size float32) {
 }
 
 // choosePath asks for a file or a folder. chosen runs off the main thread:
-// what it does with the window goes through c.Post.
-func (m *manager) choosePath(options mygo.OpenDialogOptions, chosen func(c *ui.Context, path string)) {
-	c := ui.Current()
+// what it does with the window goes through m.post.
+func (m *manager) choosePath(options mygo.OpenDialogOptions, chosen func(path string)) {
 	options.Parent = m.window
 	go func() {
 		if paths, err := mygo.Dialog.Open(options); err == nil && len(paths) > 0 {
-			chosen(c, paths[0])
+			chosen(paths[0])
 		}
 	}()
 }
@@ -303,7 +320,13 @@ func (m *manager) view() {
 	c.SetThemes(theme(false), theme(true))
 	// For as long as this window: a closed one is followed by a new one.
 	closed := make(chan struct{})
-	ui.OnCleanup(func() { close(closed) })
+	m.screen = c
+	ui.OnCleanup(func() {
+		close(closed)
+		if m.screen == c {
+			m.screen = nil
+		}
+	})
 	go func() {
 		tick := time.NewTicker(700 * time.Millisecond)
 		defer tick.Stop()

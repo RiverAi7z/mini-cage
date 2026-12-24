@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -183,7 +184,7 @@ func Delete(id string) error {
 	return os.RemoveAll(EnvDir(id))
 }
 
-// Lock takes an exclusive lock on path, held until the process ends.
+// Lock takes an exclusive lock on path, held until the file is closed.
 func Lock(path string, wait bool) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -200,16 +201,34 @@ func Lock(path string, wait bool) (*os.File, error) {
 	return f, nil
 }
 
+// ErrRunning is what claiming an environment reports when an engine has it.
+var ErrRunning = errors.New("环境已在运行")
+
+func engineLock(id string) string { return filepath.Join(EnvDir(id), "engine.lock") }
+
+// Claim takes the environment for an engine, for as long as the file or a
+// copy of it is open.
+func Claim(id string) (*os.File, error) {
+	for try := 0; ; try++ {
+		f, err := Lock(engineLock(id), false)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return f, err
+		}
+		// Running holds it for an instant as it looks.
+		if try == 50 {
+			return nil, ErrRunning
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Running reports whether an engine holds the environment.
 func Running(id string) bool {
-	path := filepath.Join(EnvDir(id), "engine.lock")
-	if _, err := os.Stat(path); err != nil {
+	f, err := os.Open(engineLock(id))
+	if err != nil {
 		return false
 	}
-	f, err := Lock(path, false)
-	if err != nil {
-		return true
-	}
-	f.Close()
-	return false
+	defer f.Close()
+	// Shared: those looking at the same time do not see each other.
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
 }

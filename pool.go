@@ -148,7 +148,7 @@ func (p *poolPage) add(text string) {
 }
 
 func (m *manager) importFile() {
-	m.choosePath(mygo.OpenDialogOptions{}, func(c *ui.Context, path string) {
+	m.choosePath(mygo.OpenDialogOptions{}, func(path string) {
 		f, err := os.Open(path)
 		if err != nil {
 			return
@@ -158,13 +158,12 @@ func (m *manager) importFile() {
 		if err != nil {
 			return
 		}
-		c.Post(func() { m.pool.add(string(raw)) })
+		m.post(func() { m.pool.add(string(raw)) })
 	})
 }
 
 // testAll tries every proxy of the pool, a few at a time.
 func (m *manager) testAll() {
-	c := ui.Current()
 	var queue []string
 	m.pool.show(func(rows []poolRow) []poolRow {
 		for i := range rows {
@@ -195,7 +194,7 @@ func (m *manager) testAll() {
 				ctx, done := context.WithTimeout(run, 25*time.Second)
 				result, err := engine.Test(ctx, setting)
 				done()
-				c.Post(func() {
+				m.post(func() {
 					if run.Err() == nil {
 						m.tried(setting, result, err)
 					}
