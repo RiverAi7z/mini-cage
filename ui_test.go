@@ -1,0 +1,471 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"minicage/internal/engine"
+	"minicage/internal/store"
+)
+
+func shot(t *testing.T, tt *ui.Tester, name string) {
+	dir := os.Getenv("CAGE_SHOTS")
+	if dir == "" {
+		return
+	}
+	f, err := os.Create(dir + "/" + name + ".png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	tt.Frame()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func start(t *testing.T, language string) (*manager, *ui.Tester) {
+	t.Setenv("CAGE_DATA", t.TempDir())
+	if err := store.SaveSettings(store.Settings{Language: language}); err != nil {
+		t.Fatal(err)
+	}
+	m := newManager()
+	tt := ui.NewTester(m.view, 860, 580)
+	tt.SetDark(true)
+	return m, tt
+}
+
+func click(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+func TestEnvironments(t *testing.T) {
+	m, tt := start(t, "zh")
+	shot(t, tt, "new")
+
+	m.name.Set("工作")
+	m.address.Set("gate.example.net:7000:alice:secret")
+	tt.Frame()
+	click(t, tt, "创建")
+	envs, err := store.List()
+	if err != nil || len(envs) != 1 || envs[0].Proxy != "socks5://alice:secret@gate.example.net:7000" || envs[0].Type != store.Browser {
+		t.Fatalf("saved %+v, %v", envs, err)
+	}
+	// Once entered, only the host and port show.
+	if _, ok := tt.Find("修改代理"); !ok {
+		t.Error("the saved proxy is still an open field")
+	}
+	for _, hidden := range []string{"alice", "secret", "socks5://alice:secret@gate.example.net:7000"} {
+		if _, ok := tt.Find(hidden); ok {
+			t.Errorf("%q shows", hidden)
+		}
+	}
+	if _, ok := tt.Find("保存"); ok {
+		t.Error("an unchanged environment offers to save")
+	}
+	m.locale.Set("ja-JP")
+	tt.Frame()
+	click(t, tt, "保存")
+	if envs, _ = store.List(); envs[0].Locale != "ja-JP" {
+		t.Fatalf("language not saved: %+v", envs[0])
+	}
+	shot(t, tt, "env")
+
+	click(t, tt, "新建环境")
+	m.name.Set("桌面")
+	m.kind.Set(1)
+	tt.Frame()
+	click(t, tt, "创建")
+	if envs, _ = store.List(); len(envs) != 1 {
+		t.Fatalf("a desktop environment was made without a folder: %+v", envs)
+	}
+	m.pickWorkdir(store.Root())
+	if m.workdir.Peek() != "" {
+		t.Error("Cage's own data was accepted as a working folder")
+	}
+	m.pickWorkdir(t.TempDir())
+	tt.Frame()
+	click(t, tt, "创建")
+	if envs, _ = store.List(); len(envs) != 2 || envs[1].Type != store.Desktop || envs[1].Workdir == "" {
+		t.Fatalf("saved %+v", envs)
+	}
+	shot(t, tt, "desktop")
+	click(t, tt, "工作")
+	if m.name.Peek() != "工作" || m.locale.Peek() != "ja-JP" {
+		t.Errorf("selecting shows %q %q", m.name.Peek(), m.locale.Peek())
+	}
+	tt.SetDark(false)
+	shot(t, tt, "env-light")
+	tt.SetDark(true)
+	rows := m.rows.Peek()
+	rows = append([]row(nil), rows...)
+	rows[0].Stage, rows[0].Percent = engine.StageBase, 42
+	m.rows.Set(rows)
+	tt.Frame()
+	shot(t, tt, "installing")
+	if _, ok := tt.Find("42%"); !ok {
+		t.Error("no progress shows while installing")
+	}
+}
+
+func TestPool(t *testing.T) {
+	m, tt := start(t, "zh")
+	click(t, tt, "代理池")
+	shot(t, tt, "pool-empty")
+	m.pool.text.Set("gate.example.net:7000:alice:secret\n10.0.0.2:8080\nnonsense")
+	tt.Frame()
+	click(t, tt, "导入")
+	nodes, err := store.Pool()
+	if err != nil || len(nodes) != 2 {
+		t.Fatalf("pool %+v, %v", nodes, err)
+	}
+	if m.pool.text.Peek() != "nonsense" {
+		t.Errorf("the bad line is not kept: %q", m.pool.text.Peek())
+	}
+	m.pool.text.Set("10.0.0.2:8080")
+	tt.Frame()
+	click(t, tt, "导入")
+	if r := m.pool.result.Peek(); r.Added != 0 || r.Known != 1 {
+		t.Errorf("imported again: %+v", r)
+	}
+	shot(t, tt, "pool")
+	click(t, tt, "删除 10.0.0.2:8080")
+	if nodes, _ = store.Pool(); len(nodes) != 1 {
+		t.Errorf("not removed: %+v", nodes)
+	}
+}
+
+func TestLanguage(t *testing.T) {
+	m, tt := start(t, "zh")
+	click(t, tt, "设置")
+	shot(t, tt, "settings")
+	m.setLanguage("en")
+	tt.Frame()
+	if _, ok := tt.Find("Proxy pool"); !ok {
+		t.Error("the sidebar is not in English")
+	}
+	shot(t, tt, "settings-en")
+	for _, text := range []string{"Language", "Appearance", "Processors", "System image", "mihomo"} {
+		if _, ok := tt.Find(text); !ok {
+			t.Errorf("settings lack %q", text)
+		}
+	}
+	click(t, tt, "New environment")
+	shot(t, tt, "new-en")
+	m.setLanguage("zh")
+	tt.Frame()
+	if _, ok := tt.Find("代理池"); !ok {
+		t.Error("the sidebar is not back in Chinese")
+	}
+}
+
+// The test button works off the main thread and reports back.
+func TestProxyTestReports(t *testing.T) {
+	m, tt := start(t, "zh")
+	m.address.Set("127.0.0.1:1") // nothing listens there
+	tt.Frame()
+	click(t, tt, "测试连接")
+	for deadline := time.Now().Add(20 * time.Second); m.tested.Peek().Error == ""; {
+		if time.Now().After(deadline) {
+			t.Fatalf("no result: %+v", m.tested.Peek())
+		}
+		time.Sleep(50 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
+// A typed proxy is put away when the field is left, and the switch still
+// decides what it speaks.
+func TestProxyEntry(t *testing.T) {
+	m, tt := start(t, "zh")
+	click(t, tt, "代理")
+	tt.Type("gate.example.net:7000:alice:secret")
+	tt.Frame()
+	click(t, tt, "名称")
+	if _, ok := tt.Find("修改代理"); !ok || !m.entered.Peek() {
+		t.Fatal("leaving the field did not put the proxy away")
+	}
+	click(t, tt, "HTTP")
+	m.name.Set("x")
+	tt.Frame()
+	click(t, tt, "创建")
+	if envs, _ := store.List(); len(envs) != 1 || envs[0].Proxy != "http://alice:secret@gate.example.net:7000" {
+		t.Fatalf("saved %+v", envs)
+	}
+	click(t, tt, "修改代理")
+	if m.entered.Peek() {
+		t.Error("clicking it does not open the field again")
+	}
+	click(t, tt, "名称")
+	click(t, tt, "清除代理")
+	if m.address.Peek() != "" {
+		t.Error("not cleared")
+	}
+}
+
+// A paused environment says why and offers to go on.
+func TestPaused(t *testing.T) {
+	t.Setenv("CAGE_DATA", t.TempDir())
+	if err := store.SaveSettings(store.Settings{Language: "zh"}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := store.Save(store.Env{Name: "工作"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := store.EnvDir(e.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// As an engine leaves things: its lock held, and why it paused.
+	lock, err := store.Lock(filepath.Join(dir, "engine.lock"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := os.WriteFile(filepath.Join(dir, "hold"), []byte(engine.HoldOffline), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newManager()
+	tt := ui.NewTester(m.view, 860, 580)
+	click(t, tt, "工作")
+	expect := func(want, not string) {
+		t.Helper()
+		if _, ok := tt.Find(want); !ok {
+			t.Errorf("missing %q", want)
+		}
+		if _, ok := tt.Find(not); ok {
+			t.Errorf("shows %q", not)
+		}
+	}
+	expect("网络已断开，环境已暂停", "启动")
+	expect("已暂停", "恢复")
+	shot(t, tt, "paused")
+	// Under the pointer the button says what it would do.
+	at, ok := tt.Find("已暂停")
+	if !ok {
+		t.Fatal("no state button")
+	}
+	button := ui.Point{X: at.X + at.W/2, Y: at.Y + at.H/2}
+	tt.MoveTo(button)
+	tt.Frame()
+	expect("恢复", "已暂停")
+
+	// Running: the state, then the way to stop it.
+	if err := os.Remove(filepath.Join(dir, "hold")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "ctl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"stage":"running"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.rows.Set(load())
+	tt.MoveTo(ui.Point{X: 500, Y: 500})
+	tt.Frame()
+	// The dot in the sidebar is labelled "运行中" as well: look for what is not.
+	if _, ok := tt.Find("停止"); ok {
+		t.Error("offers to stop without the pointer on it")
+	}
+	shot(t, tt, "running")
+	tt.MoveTo(button)
+	tt.Frame()
+	if _, ok := tt.Find("停止"); !ok {
+		t.Error("no way to stop under the pointer")
+	}
+}
+
+// Clicking an environment shows it; clicking twice opens its window.
+func TestDoubleClickOpens(t *testing.T) {
+	t.Setenv("CAGE_DATA", t.TempDir())
+	if err := store.SaveSettings(store.Settings{Language: "zh"}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := store.Save(store.Env{Name: "工作"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newManager()
+	var opened []string
+	m.launch = func(id string) error { opened = append(opened, id); return nil }
+	tt := ui.NewTester(m.view, 860, 580)
+	click(t, tt, "工作")
+	if len(opened) != 0 {
+		t.Fatal("one click opened the window")
+	}
+	r, ok := tt.Find("工作")
+	if !ok {
+		t.Fatal("not listed")
+	}
+	tt.ClickCount(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 2)
+	if len(opened) != 1 || opened[0] != e.ID {
+		t.Fatalf("opened %v", opened)
+	}
+}
+
+// Long lists stay usable: searched, filtered, and what was just made in sight.
+func TestManyOfEach(t *testing.T) {
+	t.Setenv("CAGE_DATA", t.TempDir())
+	if err := store.SaveSettings(store.Settings{Language: "zh"}); err != nil {
+		t.Fatal(err)
+	}
+	var nodes []store.Node
+	for i := range 150 {
+		n := store.Node{Proxy: fmt.Sprintf("socks5://u:p@203.0.113.%d:%d", i, 10000+i)}
+		switch i % 3 {
+		case 0:
+			n.Country, n.Latency = "US", int64(900-i)
+		case 1:
+			n.Failed = "连接超时"
+		}
+		nodes = append(nodes, n)
+	}
+	if err := store.SavePool(nodes); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		if _, err := store.Save(store.Env{Name: fmt.Sprintf("环境 %02d", i+1), Proxy: nodes[i].Proxy}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := newManager()
+	tt := ui.NewTester(m.view, 740, 480)
+
+	m.search.Set("环境 3")
+	if got := len(m.shownEnvs()); got != 10 {
+		t.Errorf("searching a name: %d", got)
+	}
+	m.search.Set("203.0.113.7:")
+	if got := len(m.shownEnvs()); got != 1 {
+		t.Errorf("searching an address: %d", got)
+	}
+	m.search.Set("")
+
+	// The picker finds one among many, and takes it.
+	click(t, tt, "从代理池选择")
+	tt.Frame()
+	if first := m.choices()[0]; first.UsedBy != "" || first.Country != "US" {
+		t.Errorf("the free and working come first: %+v", first)
+	}
+	tt.Type("10101")
+	tt.Frame()
+	click(t, tt, "203.0.113.101:10101")
+	if m.address.Peek() != nodes[101].Proxy || m.picking.Peek() {
+		t.Errorf("picked %q", m.address.Peek())
+	}
+
+	click(t, tt, "新建环境")
+	m.name.Set("刚建的")
+	tt.Frame()
+	click(t, tt, "创建")
+	tt.Frame()
+	if _, ok := tt.Find("刚建的"); !ok {
+		t.Error("the new environment is out of sight")
+	}
+
+	click(t, tt, "代理池")
+	m.pool.filter.Set(failed)
+	tt.Frame()
+	if got := len(m.shownPool()); got != 50 {
+		t.Errorf("failed: %d", got)
+	}
+	m.purge()
+	if left, _ := store.Pool(); len(left) != 100 {
+		t.Errorf("left after removing the failed: %d", len(left))
+	}
+}
+
+// Settings are kept as they are chosen.
+func TestSettings(t *testing.T) {
+	_, tt := start(t, "zh")
+	var looks []string
+	m := newManager()
+	m.appear = func(a string) { looks = append(looks, a) }
+	tt = ui.NewTester(m.view, 860, 580)
+	click(t, tt, "设置")
+	click(t, tt, "深色")
+	if got := store.LoadSettings().Appearance; got != "dark" || len(looks) != 1 || looks[0] != "dark" {
+		t.Errorf("appearance %q, applied %v", got, looks)
+	}
+	click(t, tt, "跟随系统")
+	if got := store.LoadSettings(); got.Appearance != "" || got.Language != "zh" {
+		t.Errorf("back to the Mac's: %+v", got)
+	}
+	if got := store.LoadSettings().Filled(); got.CPUs != 4 || got.Memory != 4 || got.Patience != 4 {
+		t.Errorf("unset: %+v", got)
+	}
+}
+
+// Where things are fetched from: versions of mihomo, and the image.
+func TestSources(t *testing.T) {
+	t.Setenv("CAGE_DATA", t.TempDir())
+	if err := store.SaveSettings(store.Settings{Language: "zh"}); err != nil {
+		t.Fatal(err)
+	}
+	m := newManager()
+	var fail error = fmt.Errorf("连不上下载源: dial tcp: i/o timeout")
+	m.fetchReleases = func(context.Context) ([]engine.Release, error) {
+		if fail != nil {
+			return nil, fail
+		}
+		return []engine.Release{{Version: "v1.20.0", Date: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)},
+			{Version: "v1.19.35", Date: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)}}, nil
+	}
+	tt := ui.NewTester(m.view, 860, 800)
+	click(t, tt, "设置")
+	shot(t, tt, "settings")
+	settle := func(want string) {
+		t.Helper()
+		for range 100 {
+			tt.Frame()
+			if _, ok := tt.Find(want); ok {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("never showed %q", want)
+	}
+
+	// GitHub out of reach: say so, and offer the ways round.
+	click(t, tt, "更换")
+	settle("连不上下载源")
+	for _, way := range []string{"重试", "打开下载页", "选择文件"} {
+		if _, ok := tt.Find(way); !ok {
+			t.Errorf("no %q when unreachable", way)
+		}
+	}
+	shot(t, tt, "versions-unreachable")
+	fail = nil
+	click(t, tt, "重试")
+	settle("v1.20.0")
+	shot(t, tt, "versions")
+	m.listing.Set(false)
+	tt.Frame()
+
+	click(t, tt, "下载源")
+	tt.Frame()
+	if err := tt.ChooseMenuItem("自定义"); err != nil {
+		t.Skipf("menu: %v", err)
+	}
+	tt.Frame()
+	click(t, tt, "镜像目录")
+	tt.Type("https://mirror.example/trixie/latest/")
+	tt.Frame()
+	got := store.LoadSettings()
+	if got.ImageSource != "custom" || got.ImageURL != "https://mirror.example/trixie/latest/" {
+		t.Errorf("custom source %+v", got)
+	}
+	shot(t, tt, "settings-custom")
+}

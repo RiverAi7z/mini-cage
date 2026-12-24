@@ -1,0 +1,211 @@
+#cloud-config
+# First-time setup of the guest system. Environments are clones of the result.
+hostname: cage
+users:
+  - name: cage
+    shell: /bin/bash
+    lock_passwd: true
+write_files:
+  - path: /etc/sudoers.d/cage
+    permissions: "0440"
+    content: |
+      cage ALL=(root) NOPASSWD: /usr/sbin/poweroff, /usr/bin/timedatectl set-timezone *, /usr/local/sbin/cage-desktop ""
+  - path: /usr/local/sbin/cage-desktop
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Installs the newest Claude Desktop, or brings the installed one up to
+      # date. It is not part of the system image: it changes too often.
+      set -e
+      export DEBIAN_FRONTEND=noninteractive
+      only="-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/claude-desktop.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0"
+      # A machine closed in the middle of an install leaves it to finish.
+      dpkg --configure -a
+      apt-get $only update --error-on=any
+      # apt's own count of its progress, for the host to show.
+      : > /mnt/ctl/apt-status
+      install() { apt-get -o APT::Status-Fd=3 install -y --no-install-recommends claude-desktop 3>> /mnt/ctl/apt-status; }
+      install || {
+        # It wants newer libraries than the lists from setup know.
+        apt-get update --error-on=any
+        install
+      }
+      apt-get clean
+  - path: /etc/default/keyboard
+    content: |
+      XKBMODEL="pc105"
+      XKBLAYOUT="us"
+      XKBOPTIONS="altwin:ctrl_win"
+  - path: /usr/local/bin/cage-relay
+    permissions: "0755"
+    content: |
+      #!/usr/bin/python3
+      # 127.0.0.1:3128 in the guest -> the environment's proxy, over vsock.
+      import asyncio, socket
+      async def pipe(reader, writer):
+          try:
+              while data := await reader.read(65536):
+                  writer.write(data)
+                  await writer.drain()
+              writer.write_eof()
+          except OSError:
+              writer.close()
+      async def handle(reader, writer):
+          sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+          sock.setblocking(False)
+          try:
+              await asyncio.get_running_loop().sock_connect(sock, (socket.VMADDR_CID_HOST, 3128))
+              up_reader, up_writer = await asyncio.open_connection(sock=sock)
+          except OSError:
+              sock.close()
+              writer.close()
+              return
+          await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+          up_writer.close()
+          writer.close()
+      async def main():
+          server = await asyncio.start_server(handle, "127.0.0.1", 3128)
+          async with server:
+              await server.serve_forever()
+      asyncio.run(main())
+  - path: /etc/systemd/system/cage-net.service
+    content: |
+      [Unit]
+      Description=placeholder interface so apps do not think they are offline
+      Before=display-manager.service
+      [Service]
+      Type=oneshot
+      ExecStart=-/usr/sbin/ip link add cage0 type dummy
+      ExecStart=-/usr/sbin/ip addr add 10.255.255.1/32 dev cage0
+      ExecStart=-/usr/sbin/ip link set cage0 up
+      ExecStart=-/usr/sbin/ip route add default dev cage0
+      [Install]
+      WantedBy=multi-user.target
+  - path: /usr/local/sbin/cage-clock
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # The system clock stops while the Mac has the machine paused (a lost
+      # network, sleep); the hardware clock does not. Catch up with it.
+      while sleep 0.5; do
+        read -r rtc < /sys/class/rtc/rtc0/since_epoch || continue
+        off=$((rtc - $(date +%s)))
+        [ "${off#-}" -le 1 ] || date -u -s "@$rtc" > /dev/null
+      done
+  - path: /etc/systemd/system/cage-clock.service
+    content: |
+      [Unit]
+      Description=keep the system clock with the hardware clock
+      [Service]
+      ExecStart=/usr/local/sbin/cage-clock
+      Restart=always
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/cage/openbox.xml
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <openbox_config xmlns="http://openbox.org/3.4/rc">
+        <applications>
+          <application type="normal"><decor>no</decor><maximized>yes</maximized></application>
+        </applications>
+      </openbox_config>
+  - path: /etc/chromium/policies/managed/cage.json
+    content: |
+      {
+        "ProxySettings": {"ProxyMode": "fixed_servers", "ProxyServer": "http://127.0.0.1:3128"},
+        "QuicAllowed": false,
+        "WebRtcIPHandling": "disable_non_proxied_udp",
+        "BrowserSignin": 0,
+        "DownloadDirectory": "/mnt/share",
+        "DefaultBrowserSettingEnabled": false,
+        "MetricsReportingEnabled": false
+      }
+  - path: /usr/share/xsessions/cage.desktop
+    content: |
+      [Desktop Entry]
+      Name=cage
+      Exec=/usr/local/bin/cage-session
+      Type=Application
+  - path: /usr/local/bin/cage-session
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # The session script comes from the host, so it can change without reinstalling.
+      exec sh /mnt/ctl/session.sh
+  - path: /usr/local/bin/cage-setup.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      mkdir -p /mnt/ctl /mnt/share
+      mount -t virtiofs ctl /mnt/ctl
+      exec > /mnt/ctl/setup.log 2>&1
+      set -ex
+      trap 'touch /mnt/ctl/FAILED; poweroff' ERR
+      echo 'ctl /mnt/ctl virtiofs defaults,nofail 0 0' >> /etc/fstab
+      echo 'share /mnt/share virtiofs defaults,nofail 0 0' >> /etc/fstab
+      export DEBIAN_FRONTEND=noninteractive
+      # The host has a proxy to download through.
+      if [ -e /mnt/ctl/relay ]; then
+        /usr/local/bin/cage-relay > /dev/null 2>&1 &
+        export http_proxy=http://127.0.0.1:3128 https_proxy=http://127.0.0.1:3128
+        printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$http_proxy" "$https_proxy" > /etc/apt/apt.conf.d/99cage
+        sleep 2
+      fi
+      # A mirror of Debian chosen on the host, for the length of the install.
+      lists="/etc/apt/mirrors/debian.list /etc/apt/mirrors/debian-security.list /etc/apt/sources.list.d/debian.sources"
+      if [ -s /mnt/ctl/mirror ]; then
+        mirror=$(cat /mnt/ctl/mirror)
+        for f in $lists; do
+          [ -f $f ] || continue
+          cp $f /root/$(basename $f).orig
+          sed -i "s#https\?://deb.debian.org#$mirror#g; s#https\?://security.debian.org#$mirror#g" $f
+        done
+      fi
+      retry() { for attempt in 1 2 3 4 5; do "$@" && return 0; sleep 15; done; return 1; }
+      step() { echo "$1" > /mnt/ctl/step; }
+      step update
+      retry apt-get update --error-on=any
+      step packages
+      retry apt-get -o APT::Status-Fd=3 install -y --no-install-recommends 3>> /mnt/ctl/apt-status \
+        xserver-xorg-core xserver-xorg-input-libinput libgl1-mesa-dri x11-xserver-utils x11-utils x11-xkb-utils xkb-data \
+        lightdm lightdm-gtk-greeter openbox dbus-user-session dbus-x11 libpam-systemd xdg-utils \
+        chromium chromium-sandbox chromium-l10n ca-certificates curl gnupg gnome-keyring spice-vdagent \
+        fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
+        fonts-noto-cjk fonts-noto-color-emoji locales scrot git openssh-client
+      key=/usr/share/keyrings/claude-desktop-archive-keyring.asc
+      retry curl -fsSLo $key https://downloads.claude.ai/claude-desktop/key.asc
+      gpg --show-keys --with-colons $key | grep -q '^fpr:::::::::31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE:'
+      echo "deb [arch=arm64 signed-by=$key] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list
+      retry apt-get update --error-on=any
+      step finish
+      sed -i 's/^# *\(zh_CN.UTF-8\)/\1/; s/^# *\(en_US.UTF-8\)/\1/' /etc/locale.gen
+      locale-gen
+      mkdir -p /etc/lightdm/lightdm.conf.d
+      printf '[Seat:*]\nautologin-user=cage\nautologin-session=cage\nuser-session=cage\n' > /etc/lightdm/lightdm.conf.d/50-cage.conf
+      H=/home/cage
+      install -d -o cage -g cage $H/.config $H/.config/fcitx5 $H/.local $H/.local/share
+      install -d -o cage -g cage -m 700 $H/.local/share/keyrings
+      printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n[Groups/0/Items/1]\nName=pinyin\nLayout=\n\n[GroupOrder]\n0=Default\n' > $H/.config/fcitx5/profile
+      # Autologin cannot unlock a password keyring, and without one Claude forgets the sign-in.
+      printf 'Default_keyring' > $H/.local/share/keyrings/default
+      printf '[keyring]\ndisplay-name=Default keyring\nlock-on-idle=false\nlock-after=false\n' > $H/.local/share/keyrings/Default_keyring.keyring
+      chown -R cage:cage $H
+      systemctl set-default graphical.target
+      sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub
+      update-grub
+      # At run time there is no network card: don't wait for one.
+      systemctl enable cage-net.service cage-clock.service
+      systemctl mask systemd-networkd-wait-online.service
+      touch /etc/cloud/cloud-init.disabled
+      rm -f /etc/apt/apt.conf.d/99cage
+      # At run time apt goes the only way there is.
+      printf 'Acquire::http::Proxy "http://127.0.0.1:3128";\nAcquire::https::Proxy "http://127.0.0.1:3128";\n' > /etc/apt/apt.conf.d/90cage
+      apt-get clean
+      # Environments keep Debian's own addresses, wherever they were installed from.
+      for f in $lists; do
+        if [ -f /root/$(basename $f).orig ]; then cp /root/$(basename $f).orig $f; fi
+      done
+      touch /mnt/ctl/installed
+      poweroff
+runcmd:
+  - [bash, /usr/local/bin/cage-setup.sh]

@@ -1,0 +1,211 @@
+// Package store keeps the environments and says where their files are.
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+const (
+	Browser = "browser"
+	Desktop = "desktop"
+)
+
+// Env is one isolated environment.
+type Env struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Proxy string `json:"proxy"` // URL form; "" follows the system proxy
+	// Locale is the guest's language, as "en-US"; "" follows the proxy's region.
+	Locale string `json:"locale,omitempty"`
+	// Workdir is the folder of the Mac the guest works in; "" for a private one.
+	Workdir string `json:"workdir,omitempty"`
+}
+
+// SharedDir is the folder the environment sees of the Mac.
+func (e Env) SharedDir() string {
+	if e.Workdir != "" {
+		return e.Workdir
+	}
+	return filepath.Join(EnvDir(e.ID), "share")
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// CheckWorkdir refuses a folder that would show the guest what Cage keeps:
+// every environment's proxy password and sign-in.
+func CheckWorkdir(path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if info, statErr := os.Stat(path); err != nil || statErr != nil || !info.IsDir() || !filepath.IsAbs(path) {
+		return errors.New("工作目录不存在")
+	}
+	root := Root()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	// The Mac's disks do not tell cases apart.
+	low, data := strings.ToLower(real), strings.ToLower(root)
+	if within(data, low) || within(low, data) {
+		return errors.New("工作目录不能包含 Cage 的数据")
+	}
+	return nil
+}
+
+// Root is the app's data directory, private to the user.
+func Root() string {
+	if dir := os.Getenv("CAGE_DATA"); dir != "" {
+		return dir
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Join(config, "Cage")
+}
+
+func EnvDir(id string) string { return filepath.Join(Root(), "envs", id) }
+func BaseDir() string         { return filepath.Join(Root(), "base") }
+
+func file() string { return filepath.Join(Root(), "envs.json") }
+
+// List reads the environments in the order they were made.
+func List() ([]Env, error) {
+	raw, err := os.ReadFile(file())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var envs []Env
+	return envs, json.Unmarshal(raw, &envs)
+}
+
+func write(envs []Env) error { return writeJSON(file(), envs) }
+
+// writeJSON replaces a file of the data directory in one step, readable by its
+// owner only: proxy passwords are inside.
+func writeJSON(path string, v any) error {
+	if err := os.MkdirAll(Root(), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".tmp", raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// Find returns the environment of id.
+func Find(id string) (Env, error) {
+	envs, err := List()
+	if err != nil {
+		return Env{}, err
+	}
+	for _, e := range envs {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return Env{}, errors.New("环境不存在")
+}
+
+// Save adds e, or replaces the one with its ID. An empty ID makes a new one.
+func Save(e Env) (Env, error) {
+	e.Name = strings.TrimSpace(e.Name)
+	if e.Name == "" {
+		return e, errors.New("需要名称")
+	}
+	if e.Type != Desktop {
+		e.Type = Browser
+	}
+	if e.Workdir != "" {
+		if err := CheckWorkdir(e.Workdir); err != nil {
+			return e, err
+		}
+	}
+	envs, err := List()
+	if err != nil {
+		return e, err
+	}
+	if e.ID == "" {
+		b := make([]byte, 6)
+		if _, err := rand.Read(b); err != nil {
+			return e, err
+		}
+		e.ID = hex.EncodeToString(b)
+		return e, write(append(envs, e))
+	}
+	for i := range envs {
+		if envs[i].ID == e.ID {
+			envs[i] = e
+			return e, write(envs)
+		}
+	}
+	return e, errors.New("环境不存在")
+}
+
+// Delete removes the environment and everything it kept.
+func Delete(id string) error {
+	if Running(id) {
+		return errors.New("请先停止环境")
+	}
+	envs, err := List()
+	if err != nil {
+		return err
+	}
+	for i := range envs {
+		if envs[i].ID == id {
+			if err := write(append(envs[:i], envs[i+1:]...)); err != nil {
+				return err
+			}
+			return os.RemoveAll(EnvDir(id))
+		}
+	}
+	return nil
+}
+
+// Lock takes an exclusive lock on path, held until the process ends.
+func Lock(path string, wait bool) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_EX
+	if !wait {
+		how |= syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// Running reports whether an engine holds the environment.
+func Running(id string) bool {
+	path := filepath.Join(EnvDir(id), "engine.lock")
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	f, err := Lock(path, false)
+	if err != nil {
+		return true
+	}
+	f.Close()
+	return false
+}
