@@ -15,7 +15,8 @@ fi
 mkdir -p resources/bin resources/CageVM.app/Contents/MacOS build
 cp "$CORE" resources/bin/mihomo
 
-swiftc -O vm/main.swift -o resources/CageVM.app/Contents/MacOS/CageVM
+# Without a target it would need the macOS it was built on.
+swiftc -O -target arm64-apple-macos14.0 vm/main.swift -o resources/CageVM.app/Contents/MacOS/CageVM
 cat > resources/CageVM.app/Contents/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
