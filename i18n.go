@@ -165,7 +165,6 @@ var translations = map[string]string{
 	"复制系统失败":                "Copying the system failed",
 	"解压失败":                  "Unpacking failed",
 	"虚拟机异常退出":               "The virtual machine quit unexpectedly",
-	"已停止":                   "Stopped",
 	"详见 base/ctl/setup.log": "see base/ctl/setup.log",
 	"校验清单里没有该镜像":            "The image is missing from the checksums",
 	"镜像校验不通过":               "The image failed verification",

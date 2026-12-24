@@ -14,6 +14,7 @@ var appearance = ""
 var cpus = 4, memoryGB = 4
 // Heard later; until then the signal must not end the process.
 signal(SIGUSR1, SIG_IGN)
+signal(SIGUSR2, SIG_IGN)
 var argv = Array(CommandLine.arguments.dropFirst())
 while !argv.isEmpty {
     switch argv.removeFirst() {
@@ -39,7 +40,6 @@ if lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
     FileHandle.standardError.write("disk in use\n".data(using: .utf8)!)
     exit(1)
 }
-try? "\(getpid())".write(to: path("pid"), atomically: true, encoding: .utf8)
 
 let relayPort: UInt32 = 3128
 
@@ -290,12 +290,10 @@ final class Hold: NSView {
         let parts = why.split(separator: " ").map(String.init)
         switch parts.first {
         case "checking": title.stringValue = english ? "Checking the network…" : "正在检查网络…"
+        case "offline-again": title.stringValue = english ? "Still cannot reach the proxy" : "仍然连不上代理"
         case "moved" where parts.count == 3:
             title.stringValue = (english ? "Paused: exit country changed " : "已暂停：出口国家变了 ") + parts[1] + " → " + parts[2]
-        default:
-            title.stringValue = parts.count > 1
-                ? (english ? "Still cannot reach the proxy" : "仍然连不上代理")
-                : (english ? "Network lost, environment paused" : "网络已断开，环境已暂停")
+        default: title.stringValue = english ? "Network lost, environment paused" : "网络已断开，环境已暂停"
         }
         button.title = english ? "Resume" : "恢复"
         button.isEnabled = why != "checking"
@@ -313,7 +311,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMac
     var showing = ""
     let caption = NSTextField(labelWithString: "")
     var vm: VZVirtualMachine!
-    var scale = 2
     var stopping = false
     var pendingResize: DispatchWorkItem?
 
@@ -441,10 +438,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMac
             NSApp.activate(ignoringOtherApps: true)
         }
 
-        scale = min(2, max(1, Int(window.backingScaleFactor)))
-        try? FileManager.default.removeItem(at: path("ctl/ready"))
+        let scale = min(2, max(1, Int(window.backingScaleFactor)))
         try? FileManager.default.removeItem(at: path("ctl/region"))
-        try? FileManager.default.removeItem(at: path("ctl/stage"))
         try? "\(scale)".write(to: path("ctl/scale"), atomically: true, encoding: .utf8)
 
         do {

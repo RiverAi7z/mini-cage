@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -40,7 +41,7 @@ func (e Env) SharedDir() string {
 // within reports whether path is dir or inside it.
 func within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // CheckWorkdir refuses a folder that would show the guest what Cage keeps:
@@ -80,16 +81,18 @@ func BaseDir() string         { return filepath.Join(Root(), "base") }
 func file() string { return filepath.Join(Root(), "envs.json") }
 
 // List reads the environments in the order they were made.
-func List() ([]Env, error) {
-	raw, err := os.ReadFile(file())
+func List() ([]Env, error) { return readJSON[[]Env](file()) }
+
+// readJSON reads a file of the data directory; one not made yet is empty.
+func readJSON[T any](path string) (v T, err error) {
+	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return v, nil
 	}
 	if err != nil {
-		return nil, err
+		return v, err
 	}
-	var envs []Env
-	return envs, json.Unmarshal(raw, &envs)
+	return v, json.Unmarshal(raw, &v)
 }
 
 func write(envs []Env) error { return writeJSON(file(), envs) }
@@ -104,6 +107,11 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	return Replace(path, raw)
+}
+
+// Replace writes a private file in one step, for those reading it as it changes.
+func Replace(path string, raw []byte) error {
 	if err := os.WriteFile(path+".tmp", raw, 0o600); err != nil {
 		return err
 	}
@@ -116,10 +124,8 @@ func Find(id string) (Env, error) {
 	if err != nil {
 		return Env{}, err
 	}
-	for _, e := range envs {
-		if e.ID == id {
-			return e, nil
-		}
+	if i := slices.IndexFunc(envs, func(e Env) bool { return e.ID == id }); i >= 0 {
+		return envs[i], nil
 	}
 	return Env{}, errors.New("环境不存在")
 }
@@ -150,13 +156,12 @@ func Save(e Env) (Env, error) {
 		e.ID = hex.EncodeToString(b)
 		return e, write(append(envs, e))
 	}
-	for i := range envs {
-		if envs[i].ID == e.ID {
-			envs[i] = e
-			return e, write(envs)
-		}
+	i := slices.IndexFunc(envs, func(other Env) bool { return other.ID == e.ID })
+	if i < 0 {
+		return e, errors.New("环境不存在")
 	}
-	return e, errors.New("环境不存在")
+	envs[i] = e
+	return e, write(envs)
 }
 
 // Delete removes the environment and everything it kept.
@@ -168,15 +173,14 @@ func Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	for i := range envs {
-		if envs[i].ID == id {
-			if err := write(append(envs[:i], envs[i+1:]...)); err != nil {
-				return err
-			}
-			return os.RemoveAll(EnvDir(id))
-		}
+	i := slices.IndexFunc(envs, func(e Env) bool { return e.ID == id })
+	if i < 0 {
+		return nil
 	}
-	return nil
+	if err := write(slices.Delete(envs, i, i+1)); err != nil {
+		return err
+	}
+	return os.RemoveAll(EnvDir(id))
 }
 
 // Lock takes an exclusive lock on path, held until the process ends.

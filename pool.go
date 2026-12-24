@@ -43,6 +43,7 @@ type poolPage struct {
 	purging   *ui.Signal[bool]
 	progress  *ui.Signal[progress]
 	cancel    context.CancelFunc // of the test of all, while it runs
+	saved     time.Time          // when the list was last written
 }
 
 // progress is how far a test of all has got; no total when none runs.
@@ -97,15 +98,24 @@ func newPoolPage() poolPage {
 	}
 }
 
-// change edits the listed pool and keeps what is to be kept of it.
-func (p *poolPage) change(edit func([]poolRow) []poolRow) {
-	rows := edit(slices.Clone(p.nodes.Peek()))
-	p.nodes.Set(rows)
+// show edits the listed pool; save keeps what is to be kept of it.
+func (p *poolPage) show(edit func([]poolRow) []poolRow) {
+	p.nodes.Set(edit(slices.Clone(p.nodes.Peek())))
+}
+
+func (p *poolPage) save() {
+	rows := p.nodes.Peek()
 	nodes := make([]store.Node, len(rows))
 	for i, r := range rows {
 		nodes[i] = r.Node
 	}
 	store.SavePool(nodes)
+	p.saved = time.Now()
+}
+
+func (p *poolPage) change(edit func([]poolRow) []poolRow) {
+	p.show(edit)
+	p.save()
 }
 
 // add imports the proxies of text, one a line.
@@ -115,6 +125,8 @@ func (p *poolPage) add(text string) {
 	for i, one := range list {
 		urls[i] = one.String()
 	}
+	// Import reads the file: what a test has just found goes in first.
+	p.save()
 	added, known, err := store.Import(urls)
 	if err != nil {
 		return
@@ -136,13 +148,8 @@ func (p *poolPage) add(text string) {
 }
 
 func (m *manager) importFile() {
-	c := ui.Current()
-	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: m.window})
-		if err != nil || len(paths) == 0 {
-			return
-		}
-		f, err := os.Open(paths[0])
+	m.choosePath(mygo.OpenDialogOptions{}, func(c *ui.Context, path string) {
+		f, err := os.Open(path)
 		if err != nil {
 			return
 		}
@@ -152,14 +159,14 @@ func (m *manager) importFile() {
 			return
 		}
 		c.Post(func() { m.pool.add(string(raw)) })
-	}()
+	})
 }
 
 // testAll tries every proxy of the pool, a few at a time.
 func (m *manager) testAll() {
 	c := ui.Current()
 	var queue []string
-	m.pool.change(func(rows []poolRow) []poolRow {
+	m.pool.show(func(rows []poolRow) []poolRow {
 		for i := range rows {
 			if !rows[i].Busy {
 				rows[i].Busy = true
@@ -171,28 +178,25 @@ func (m *manager) testAll() {
 	if len(queue) == 0 {
 		return
 	}
-	all, cancel := context.WithCancel(context.Background())
+	run, cancel := context.WithCancel(context.Background())
 	m.pool.cancel = cancel
 	m.pool.progress.Set(progress{0, len(queue)})
-	next := make(chan string)
-	go func() {
-		defer close(next)
-		for _, setting := range queue {
-			select {
-			case next <- setting:
-			case <-all.Done():
-				return
-			}
-		}
-	}()
+	next := make(chan string, len(queue))
+	for _, setting := range queue {
+		next <- setting
+	}
+	close(next)
 	for range 6 {
 		go func() {
 			for setting := range next {
-				ctx, done := context.WithTimeout(all, 25*time.Second)
+				if run.Err() != nil {
+					return
+				}
+				ctx, done := context.WithTimeout(run, 25*time.Second)
 				result, err := engine.Test(ctx, setting)
 				done()
 				c.Post(func() {
-					if all.Err() == nil {
+					if run.Err() == nil {
 						m.tried(setting, result, err)
 					}
 				})
@@ -203,14 +207,14 @@ func (m *manager) testAll() {
 
 // tried records what a test of all found of one proxy.
 func (m *manager) tried(setting string, result engine.Result, err error) {
-	m.pool.change(func(rows []poolRow) []poolRow {
+	m.pool.show(func(rows []poolRow) []poolRow {
 		i := slices.IndexFunc(rows, func(r poolRow) bool { return r.Proxy == setting })
 		if i < 0 {
 			return rows // removed meanwhile
 		}
 		rows[i] = poolRow{Node: store.Node{Proxy: setting}}
 		if err != nil {
-			rows[i].Failed = trMessage(err.Error())
+			rows[i].Failed = err.Error()
 		} else {
 			rows[i].Country, rows[i].Latency = result.Country, result.Latency.Milliseconds()
 		}
@@ -222,6 +226,10 @@ func (m *manager) tried(setting string, result engine.Result, err error) {
 		p = progress{}
 	}
 	m.pool.progress.Set(p)
+	// The whole pool is written each time: not after every one of hundreds.
+	if p.Total == 0 || time.Since(m.pool.saved) > time.Second {
+		m.pool.save()
+	}
 }
 
 func (m *manager) stopTests() {
@@ -276,8 +284,8 @@ func (m *manager) poolTools() {
 	p := &m.pool
 	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.SearchField(p.query).Placeholder(tr("搜索地址、国家或环境")).Label(tr("搜索代理")).Style(s.Grow(1), s.MinWidth(0))
-		parts := ui.SegmentedBase(p.filter)
-		parts.Group.Label(tr("筛选")).Style(s.Padding(2), s.Gap(2), s.Radius(9), s.Background(s.Palette.Surface), s.NoShrink(true))
+		parts := pills(p.filter, tr("筛选"))
+		parts.Group.Style(s.Background(s.Palette.Surface), s.NoShrink(true))
 		parts.Group.Children(func() {
 			for i, label := range []string{"全部", "可用", "失败"} {
 				segment(parts, p.filter, i, tr(label)).Style(s.Padding(4, 10)).Children(func() {
@@ -375,16 +383,15 @@ func (m *manager) poolLine(r poolRow, line ui.ListRow) {
 		// A line between one proxy and the next.
 		ui.Show(func() bool { return line.Index() > 0 }, separator)
 		ui.Row().Style(s.Padding(8, 12, 8, 14), s.MinHeight(52), s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Row().Style(s.Width(22), s.Justify(s.Center)).Children(func() {
-				switch {
-				case r.Busy:
+			mark := ui.Row().Style(s.Width(22), s.Justify(s.Center))
+			if r.Failed != "" && !r.Busy {
+				mark.Tooltip(trMessage(r.Failed))
+			}
+			mark.Children(func() {
+				if r.Busy {
 					ui.Spinner().Label(tr("测试中"))
-				case r.Failed != "":
-					ui.Row().Tooltip(r.Failed).Children(func() { tinted("xmark.octagon.fill", 13, s.Palette.Danger) })
-				case r.Country != "":
-					ui.Text(flag(r.Country))
-				default:
-					tinted("circle.dashed", 13, s.Palette.TextMuted)
+				} else {
+					nodeMark(r.Node, 13)
 				}
 			})
 			ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {

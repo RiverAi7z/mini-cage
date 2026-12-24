@@ -79,14 +79,7 @@ func newBridge(upstream Proxy, l net.Listener, servers []string, tlsConfig *tls.
 		TLSClientConfig:   tlsConfig,
 		ForceAttemptHTTP2: true,
 		IdleConnTimeout:   60 * time.Second,
-		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			n, _ := strconv.Atoi(port)
-			return upstream.Dial(ctx, host, n)
-		},
+		DialContext:       DialContext(upstream.Dial),
 	}}
 	return b
 }
@@ -94,7 +87,23 @@ func newBridge(upstream Proxy, l net.Listener, servers []string, tlsConfig *tls.
 // Port is where the bridge listens on 127.0.0.1.
 func (b *Bridge) Port() int { return b.listener.Addr().(*net.TCPAddr).Port }
 
-func (b *Bridge) Close() error { return b.listener.Close() }
+func (b *Bridge) Close() error {
+	// Or the connections kept for name lookups outlive the bridge.
+	b.client.CloseIdleConnections()
+	return b.listener.Close()
+}
+
+// DialContext fits dial to what an http.Transport asks for.
+func DialContext(dial func(ctx context.Context, host string, port int) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		n, _ := strconv.Atoi(port)
+		return dial(ctx, host, n)
+	}
+}
 
 func (b *Bridge) serve() {
 	for {

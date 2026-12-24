@@ -6,6 +6,7 @@ package engine
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 
 	"minicage/internal/store"
@@ -42,12 +43,19 @@ func ValidAddress(address string) bool {
 	return ok
 }
 
+// KnownSource looks up one of ImageSources by its ID.
+func KnownSource(id string) (ImageSource, bool) {
+	i := slices.IndexFunc(ImageSources, func(s ImageSource) bool { return s.ID == id })
+	if i < 0 {
+		return ImageSource{}, false
+	}
+	return ImageSources[i], true
+}
+
 func imageSource(s store.Settings) (ImageSource, error) {
 	if s.ImageSource != CustomSource {
-		for _, source := range ImageSources {
-			if source.ID == s.ImageSource {
-				return source, nil
-			}
+		if source, ok := KnownSource(s.ImageSource); ok {
+			return source, nil
 		}
 		return ImageSources[0], nil
 	}

@@ -97,27 +97,11 @@ func InstallMihomo(file string) error {
 }
 
 // ResetMihomo goes back to the one that came with the app.
-func ResetMihomo() error {
-	if err := os.Remove(ownMihomo()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
+func ResetMihomo() error { return remove(ownMihomo()) }
 
-// Base reports the installed system image: when it was made, and whether it is
-// the one this version of the app would make.
-func Base() (made time.Time, current bool) {
-	info, err := os.Stat(filepath.Join(store.BaseDir(), "ok"))
-	if err != nil {
-		return time.Time{}, false
-	}
-	return info.ModTime(), baseReady()
-}
-
-// DiscardBase has the next new environment install the system afresh, with the
-// latest packages. Existing environments keep their own disks.
-func DiscardBase() error {
-	if err := os.Remove(filepath.Join(store.BaseDir(), "ok")); err != nil && !errors.Is(err, os.ErrNotExist) {
+// remove deletes path, if it is there.
+func remove(path string) error {
+	if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

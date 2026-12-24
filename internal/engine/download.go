@@ -11,14 +11,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
 
 // stall is how long a download may bring nothing before it is given up.
@@ -26,18 +27,8 @@ var stall = 30 * time.Second
 
 // downloader returns a client for downloads.
 func downloader() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport := netproxy.Transport().Clone()
 	transport.ResponseHeaderTimeout = 20 * time.Second
-	if system, ok := SystemProxy(); ok {
-		u, _ := url.Parse(system.String())
-		transport.Proxy = func(r *http.Request) (*url.URL, error) {
-			if ip := net.ParseIP(r.URL.Hostname()); ip != nil && ip.IsLoopback() {
-				return nil, nil
-			}
-			return u, nil
-		}
-	}
 	return &http.Client{Transport: transport}
 }
 
@@ -50,8 +41,13 @@ func request(ctx context.Context, address string) (*http.Request, error) {
 	return req, nil
 }
 
-// errUnreachable is what a source that cannot be had reports.
-var errUnreachable = errors.New("连不上下载源")
+// ErrUnreachable is what a source that cannot be had reports.
+var ErrUnreachable = errors.New("连不上下载源")
+
+// httpStatus is a source's refusal.
+type httpStatus int
+
+func (s httpStatus) Error() string { return fmt.Sprintf("下载失败: HTTP %d", int(s)) }
 
 // text fetches a small document.
 func text(ctx context.Context, client *http.Client, address string) ([]byte, error) {
@@ -63,11 +59,11 @@ func text(ctx context.Context, client *http.Client, address string) ([]byte, err
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errUnreachable, err)
+		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载失败: HTTP %d", res.StatusCode)
+		return nil, httpStatus(res.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(res.Body, 4<<20))
 }
@@ -93,7 +89,7 @@ func download(ctx context.Context, client *http.Client, address, path string, re
 	defer quiet.Stop()
 	res, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errUnreachable, err)
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer res.Body.Close()
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
@@ -106,16 +102,19 @@ func download(ctx context.Context, client *http.Client, address, path string, re
 		os.Remove(part)
 		return download(ctx, client, address, path, report)
 	default:
-		return fmt.Errorf("下载失败: HTTP %d", res.StatusCode)
+		return httpStatus(res.StatusCode)
 	}
 	f, err := os.OpenFile(part, flags, 0o600)
 	if err != nil {
 		return err
 	}
 	total := have + res.ContentLength
-	body := &counting{Reader: res.Body, read: have, total: total, done: func(at float64) {
+	body := &counting{Reader: res.Body, read: have, done: func(read int64) {
 		quiet.Reset(stall)
-		report(at)
+		// A source may not say how much is coming.
+		if res.ContentLength > 0 {
+			report(float64(read) / float64(total))
+		}
 	}}
 	_, err = io.Copy(f, body)
 	if closeErr := f.Close(); err == nil {
@@ -125,6 +124,33 @@ func download(ctx context.Context, client *http.Client, address, path string, re
 		return fmt.Errorf("下载中断: %v", err)
 	}
 	return os.Rename(part, path)
+}
+
+// counting tells done how much has been read so far.
+type counting struct {
+	io.Reader
+	read int64
+	done func(read int64)
+}
+
+func (c *counting) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.read += int64(n)
+	c.done(c.read)
+	return n, err
+}
+
+// fileSum is the hash of a file, in hex.
+func fileSum(path string, h hash.Hash) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Release is a version of mihomo to be had.
@@ -140,7 +166,8 @@ var releasesURL = "https://api.github.com/repos/MetaCubeX/mihomo/releases?per_pa
 func Releases(ctx context.Context) ([]Release, error) {
 	raw, err := text(ctx, downloader(), releasesURL)
 	if err != nil {
-		if strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), "HTTP 429") {
+		var refused httpStatus
+		if errors.As(err, &refused) && (refused == http.StatusForbidden || refused == http.StatusTooManyRequests) {
 			return nil, errors.New("GitHub 限制了请求，稍后再试")
 		}
 		return nil, err
@@ -183,16 +210,11 @@ func DownloadMihomo(ctx context.Context, r Release, report func(float64)) error 
 		return err
 	}
 	defer os.Remove(file)
-	f, err := os.Open(file)
+	sum, err := fileSum(file, sha256.New())
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != r.SHA256 {
+	if sum != r.SHA256 {
 		return errors.New("下载的文件校验不通过")
 	}
 	return InstallMihomo(file)

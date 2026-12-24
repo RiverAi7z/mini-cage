@@ -20,19 +20,19 @@ import (
 // row is an environment with what it is doing.
 type row struct {
 	store.Env
-	Stage   string
-	Message string
+	engine.Status
 	Country string
 	Version string // of Claude Desktop
-	Percent int    // of the way to running
 }
 
 func load() []row {
 	envs, _ := store.List()
 	rows := make([]row, len(envs))
 	for i, e := range envs {
-		status := engine.Read(e.ID)
-		rows[i] = row{e, status.Stage, status.Message, engine.Country(e.ID), engine.DesktopVersion(e.ID), status.Percent}
+		rows[i] = row{Env: e, Status: engine.Read(e.ID), Country: engine.Country(e.ID)}
+		if e.Type == store.Desktop {
+			rows[i].Version = engine.DesktopVersion(e.ID)
+		}
 	}
 	return rows
 }
@@ -108,6 +108,9 @@ type manager struct {
 	language *ui.Signal[string] // "zh" or "en"
 	deleting *ui.Signal[bool]
 	question *ui.Signal[string]
+	doomed   string // the environment the question is about
+	// pointed is the environment whose line the pointer is on.
+	pointed *ui.Signal[string]
 
 	form
 	pool poolPage
@@ -136,6 +139,7 @@ func newManager() *manager {
 		language:      ui.NewSignal(store.Language()),
 		deleting:      ui.NewSignal(false),
 		question:      ui.NewSignal(""),
+		pointed:       ui.NewSignal(""),
 		form:          newForm(),
 		pool:          newPoolPage(),
 
@@ -232,6 +236,13 @@ func iconButton(name, label string, size float32) ui.Element {
 		Children(func() { tinted(name, size, s.Palette.TextMuted) })
 }
 
+// pills is a pill-shaped switch, to be filled with segments.
+func pills(selected *ui.Signal[int], label string) *ui.SegmentedParts {
+	parts := ui.SegmentedBase(selected)
+	parts.Group.Label(label).Style(s.Padding(2), s.Gap(2), s.Radius(9), s.Background(s.Palette.Background))
+	return parts
+}
+
 // segment is one choice of a pill-shaped switch.
 func segment(parts *ui.SegmentedParts, selected *ui.Signal[int], i int, label string) ui.Element {
 	return parts.Segment().Label(label).Style(s.Gap(6), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.Dynamic(func() s.Attr {
@@ -244,14 +255,37 @@ func segment(parts *ui.SegmentedParts, selected *ui.Signal[int], i int, label st
 
 // schemeSwitch chooses what a proxy that names no protocol speaks.
 func schemeSwitch(selected *ui.Signal[int], disabled func() bool) {
-	parts := ui.SegmentedBase(selected)
-	parts.Group.Label(tr("协议")).Style(s.Padding(2), s.Gap(2), s.Radius(9), s.Background(s.Palette.Background), s.FontSize(11)).
-		Disabled(disabled)
+	parts := pills(selected, tr("协议"))
+	parts.Group.Style(s.FontSize(11)).Disabled(disabled)
 	parts.Group.Children(func() {
 		for i, label := range []string{"SOCKS5", "HTTP"} {
 			segment(parts, selected, i, label).Style(s.Padding(4, 9)).Children(func() { ui.Text(label) })
 		}
 	})
+}
+
+// nodeMark shows what is known of a proxy of the pool.
+func nodeMark(n store.Node, size float32) {
+	switch {
+	case n.Failed != "":
+		tinted("xmark.octagon.fill", size, s.Palette.Danger)
+	case n.Country != "":
+		ui.Text(flag(n.Country))
+	default:
+		tinted("circle.dashed", size, s.Palette.TextMuted)
+	}
+}
+
+// choosePath asks for a file or a folder. chosen runs off the main thread:
+// what it does with the window goes through c.Post.
+func (m *manager) choosePath(options mygo.OpenDialogOptions, chosen func(c *ui.Context, path string)) {
+	c := ui.Current()
+	options.Parent = m.window
+	go func() {
+		if paths, err := mygo.Dialog.Open(options); err == nil && len(paths) > 0 {
+			chosen(c, paths[0])
+		}
+	}()
 }
 
 func flag(country string) string {
@@ -427,8 +461,9 @@ func dot(r row) {
 }
 
 func (m *manager) envItem(r row) {
-	line := item(r.Name, func() bool { return m.page.Get() == pageEnv && m.selected.Get() == r.ID })
-	line.Style(s.Width(s.Fill), s.Height(32))
+	current := func() bool { return m.page.Get() == pageEnv && m.selected.Get() == r.ID }
+	line := item(r.Name, current)
+	line.Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 5, 0, 9))
 	line.OnClick(func() { m.open(r.Env) })
 	// Twice opens its window, as opening a file does.
 	line.OnPointer(func(e ui.PointerEvent) {
@@ -437,13 +472,43 @@ func (m *manager) envItem(r row) {
 			m.start()
 		}
 	})
+	line.OnHover(func(in bool) {
+		switch {
+		case in:
+			m.pointed.Set(r.ID)
+		case m.pointed.Peek() == r.ID:
+			m.pointed.Set("")
+		}
+	})
+	line.ContextMenu(m.envMenu(r.ID))
 	line.Children(func() {
 		ui.Row().Style(s.Width(18), s.Justify(s.Center)).Children(func() { dot(r) })
 		ui.Text(r.Name).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 		if r.busy() {
 			ui.Text(fmt.Sprintf("%d%%", r.Percent)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-		} else if mark := flag(r.Country); mark != "" {
-			ui.Text(mark)
 		}
+		// Always there, seen on the line pointed at or on show.
+		more := iconButton("ellipsis", tr("更多")+" "+r.Name, 12).Tooltip(tr("更多")).Menu(m.envMenu(r.ID))
+		more.Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Dynamic(func() s.Attr {
+			if current() || m.pointed.Get() == r.ID {
+				return s.Opacity(1)
+			}
+			return s.Opacity(0)
+		}))
 	})
+}
+
+// envMenu is what can be done with an environment besides starting it.
+func (m *manager) envMenu(id string) func(*ui.Menu) {
+	return func(menu *ui.Menu) {
+		r := m.find(id)
+		menu.Item(tr("打开共享文件夹")).OnClick(func() { openShare(r.Env) })
+		menu.Separator()
+		menu.Item(tr("停止")).Disabled(!r.alive()).OnClick(func() { engine.Stop(id) })
+		menu.Item(tr("删除")).Disabled(r.alive()).OnClick(func() {
+			m.doomed = id
+			m.question.Set(tr("删除") + " “" + r.Name + "”?")
+			m.deleting.Set(true)
+		})
+	}
 }

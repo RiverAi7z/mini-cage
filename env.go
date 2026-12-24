@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +18,9 @@ import (
 )
 
 var schemes = []string{"socks5", "http"}
+
+// kinds are the types of environment, in the order the switch shows them.
+var kinds = []string{store.Browser, store.Desktop}
 
 // locales are the languages an environment can be given, each in its own words.
 var locales = []struct{ code, name string }{
@@ -78,10 +80,7 @@ func (m *manager) open(e store.Env) {
 	m.selected.Set(e.ID)
 	m.saved.Set(e)
 	m.name.Set(e.Name)
-	m.kind.Set(0)
-	if e.Type == store.Desktop {
-		m.kind.Set(1)
-	}
+	m.kind.Set(max(0, slices.Index(kinds, e.Type)))
 	m.address.Set(e.Proxy)
 	m.entered.Set(e.Proxy != "")
 	m.scheme.Set(0)
@@ -97,8 +96,10 @@ func (m *manager) open(e store.Env) {
 
 func (m *manager) create() { m.open(store.Env{}) }
 
-// setting is the proxy as it will be saved: "" follows the system's.
-func setting(address string, scheme int) (string, error) {
+// proxySetting is the form's proxy as it will be saved: "" follows the
+// system's.
+func (m *manager) proxySetting() (string, error) {
+	address, scheme := m.address.Get(), m.scheme.Get()
 	if strings.TrimSpace(address) == "" {
 		return "", nil
 	}
@@ -106,20 +107,11 @@ func setting(address string, scheme int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return p.String(), nil
-}
-
-// proxySetting is the form's proxy as it will be saved.
-func (m *manager) proxySetting() (string, error) {
-	address, scheme := m.address.Get(), m.scheme.Get()
-	out, err := setting(address, scheme)
-	if err != nil || out == "" || !m.entered.Get() {
-		return out, err
+	if m.entered.Get() {
+		// The address is out of sight: the switch decides what it speaks.
+		p.Scheme = schemes[scheme]
 	}
-	// The address is out of sight: the switch decides what it speaks.
-	p, err := proxy.Parse(out, "")
-	p.Scheme = schemes[scheme]
-	return p.String(), err
+	return p.String(), nil
 }
 
 // enterProxy puts away a proxy that has been typed in full.
@@ -136,10 +128,7 @@ func (m *manager) enterProxy() {
 // draft is the form as an environment, if it can be saved.
 func (m *manager) draft() (store.Env, bool) {
 	out, err := m.proxySetting()
-	e := store.Env{ID: m.selected.Get(), Name: strings.TrimSpace(m.name.Get()), Type: store.Browser, Proxy: out, Locale: m.locale.Get(), Workdir: m.workdir.Get()}
-	if m.kind.Get() == 1 {
-		e.Type = store.Desktop
-	}
+	e := store.Env{ID: m.selected.Get(), Name: strings.TrimSpace(m.name.Get()), Type: kinds[m.kind.Get()], Proxy: out, Locale: m.locale.Get(), Workdir: m.workdir.Get()}
 	// Claude Code needs a folder to work in.
 	return e, err == nil && e.Name != "" && (e.Type != store.Desktop || e.Workdir != "")
 }
@@ -171,8 +160,10 @@ func (m *manager) save() {
 }
 
 // current is the saved environment on show, as it is now.
-func (m *manager) current() row {
-	id := m.selected.Get()
+func (m *manager) current() row { return m.find(m.selected.Get()) }
+
+// find is the environment of id as it is now.
+func (m *manager) find(id string) row {
 	rows := m.rows.Get()
 	if i := slices.IndexFunc(rows, func(r row) bool { return r.ID == id }); i >= 0 {
 		return rows[i]
@@ -191,45 +182,47 @@ func (m *manager) start() {
 	ui.Current().After(300*time.Millisecond, m.refresh)
 }
 
+// delete removes the environment the question was about.
 func (m *manager) delete() {
-	if err := store.Delete(m.selected.Peek()); err != nil {
+	id := m.doomed
+	if err := store.Delete(id); err != nil {
 		m.problem.Set(trMessage(err.Error()))
 		return
 	}
 	m.refresh()
+	if m.selected.Peek() != id {
+		return
+	}
+	// Another takes its place in the form, without leaving the page on show.
+	page := m.page.Peek()
 	if rows := m.rows.Peek(); len(rows) > 0 {
 		m.open(rows[0].Env)
 	} else {
 		m.create()
 	}
+	m.page.Set(page)
 }
 
 // openShare shows the folder the environment shares with the Mac.
 func openShare(e store.Env) {
 	dir := e.SharedDir()
 	if e.Workdir != "" || os.MkdirAll(dir, 0o700) == nil {
-		exec.Command("/usr/bin/open", dir).Start()
+		mygo.Shell.OpenPath(dir)
 	}
 }
 
 // chooseWorkdir asks for the folder to share.
 func (m *manager) chooseWorkdir() {
-	c := ui.Current()
 	selected := m.selected.Peek()
-	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: m.window, Directory: true, CreateDirectories: true, DefaultPath: m.workdir.Peek(),
+	m.choosePath(mygo.OpenDialogOptions{Directory: true, CreateDirectories: true, DefaultPath: m.workdir.Peek()},
+		func(c *ui.Context, path string) {
+			c.Post(func() {
+				// Another environment may be on show by now.
+				if m.selected.Peek() == selected {
+					m.pickWorkdir(path)
+				}
+			})
 		})
-		if err != nil || len(paths) == 0 {
-			return
-		}
-		c.Post(func() {
-			// Another environment may be on show by now.
-			if m.selected.Peek() == selected {
-				m.pickWorkdir(paths[0])
-			}
-		})
-	}()
 }
 
 func (m *manager) pickWorkdir(path string) {
@@ -260,16 +253,6 @@ func (m *manager) envPage() {
 		ui.Show(exists, func() {
 			m.status()
 			m.stateButton()
-			iconButton("ellipsis", tr("更多"), 13).Menu(func(menu *ui.Menu) {
-				menu.Item(tr("打开共享文件夹")).OnClick(func() { openShare(m.current().Env) })
-				menu.Separator()
-				r := m.current()
-				menu.Item(tr("停止")).Disabled(!r.alive()).OnClick(func() { engine.Stop(m.selected.Peek()) })
-				menu.Item(tr("删除")).Disabled(r.alive()).OnClick(func() {
-					m.question.Set(tr("删除") + " “" + r.Name + "”?")
-					m.deleting.Set(true)
-				})
-			})
 		})
 	})
 
@@ -418,11 +401,13 @@ func field(value *ui.Signal[string], label, placeholder string) *ui.TextInputEle
 }
 
 // popup is a button that shows the chosen value and opens the choices.
-func popup(label string, value func() string, choices func(*ui.Menu)) {
-	ghost(label).Style(s.Padding(6, 8), s.Margin(0, 0, 0, -8)).Menu(choices).Children(func() {
+func popup(label string, value func() string, choices func(*ui.Menu)) ui.Element {
+	button := ghost(label).Style(s.Padding(6, 8), s.Margin(0, 0, 0, -8)).Menu(choices)
+	button.Children(func() {
 		ui.Text(value)
 		tinted("chevron.up.chevron.down", 10, s.Palette.TextMuted)
 	})
+	return button
 }
 
 func (m *manager) fields() {
@@ -437,11 +422,10 @@ func (m *manager) fields() {
 		})
 		separator()
 		labelled(tr("类型"), func() {
-			kinds := ui.SegmentedBase(m.kind)
-			kinds.Group.Label(tr("类型")).Style(s.Padding(2), s.Gap(2), s.Radius(9), s.Background(s.Palette.Background))
-			kinds.Group.Children(func() {
+			parts := pills(m.kind, tr("类型"))
+			parts.Group.Children(func() {
 				for i, kind := range []struct{ icon, label string }{{"globe", "浏览器"}, {"sparkles", "Claude 桌面版"}} {
-					segment(kinds, m.kind, i, tr(kind.label)).Style(s.Padding(5, 12)).Children(func() {
+					segment(parts, m.kind, i, tr(kind.label)).Style(s.Padding(5, 12)).Children(func() {
 						symbol(kind.icon, 11)
 						ui.Text(tr(kind.label)).Style(s.FontSize(12))
 					})

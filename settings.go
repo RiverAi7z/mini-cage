@@ -2,16 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/unix"
 
 	"minicage/internal/engine"
 	"minicage/internal/store"
@@ -83,16 +85,11 @@ func (m *manager) changeCore(c *ui.Context, install func(report func(float64)) e
 
 // replaceMihomo asks for the file to run instead.
 func (m *manager) replaceMihomo() {
-	c := ui.Current()
-	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: m.window})
-		if err != nil || len(paths) == 0 {
-			return
-		}
+	m.choosePath(mygo.OpenDialogOptions{}, func(c *ui.Context, path string) {
 		c.Post(func() {
-			m.changeCore(c, func(func(float64)) error { return engine.InstallMihomo(paths[0]) })
+			m.changeCore(c, func(func(float64)) error { return engine.InstallMihomo(path) })
 		})
-	}()
+	})
 }
 
 func (m *manager) listReleases() {
@@ -103,8 +100,11 @@ func (m *manager) listReleases() {
 		defer cancel()
 		list, err := m.fetchReleases(ctx)
 		found := releases{List: list}
-		if err != nil {
-			found.Problem = trMessage(strings.SplitN(err.Error(), ": ", 2)[0])
+		if errors.Is(err, engine.ErrUnreachable) {
+			// What went wrong underneath is of no use here.
+			found.Problem = tr(engine.ErrUnreachable.Error())
+		} else if err != nil {
+			found.Problem = trMessage(err.Error())
 		} else if len(list) == 0 {
 			found.Problem = tr("没有可用的版本")
 		}
@@ -131,7 +131,7 @@ func (m *manager) versions(anchor ui.Element) {
 			note(func() string { return tr("检查系统代理后重试，或手动下载后选择文件") }, s.Palette.TextMuted)
 			ui.Row().Style(s.Padding(0, 8), s.Gap(8)).Children(func() {
 				linkButton(tr("重试")).Style(s.Margin(0)).OnClick(m.listReleases)
-				linkButton(tr("打开下载页")).Style(s.Margin(0)).OnClick(func() { exec.Command("/usr/bin/open", releasesPage).Start() })
+				linkButton(tr("打开下载页")).Style(s.Margin(0)).OnClick(func() { mygo.Shell.OpenExternal(releasesPage) })
 			})
 		})
 		ui.List(func() []engine.Release { return m.releases.Get().List }, func(r engine.Release) string { return r.Version },
@@ -164,10 +164,8 @@ func (m *manager) versions(anchor ui.Element) {
 
 // sourceName names an image source by its ID.
 func sourceName(id string) string {
-	for _, source := range engine.ImageSources {
-		if source.ID == id {
-			return tr(source.Name)
-		}
+	if source, ok := engine.KnownSource(id); ok {
+		return tr(source.Name)
 	}
 	return tr("自定义")
 }
@@ -186,23 +184,16 @@ func address(name, hint string, typed *ui.Signal[string], save func(string)) {
 
 // choices of the machine's size that this Mac can carry.
 func upTo(most int, options ...int) []int {
-	var fit []int
-	for _, n := range options {
-		if n <= most {
-			fit = append(fit, n)
-		}
-	}
-	return fit
+	return slices.DeleteFunc(options, func(n int) bool { return n > most })
 }
 
 // hostMemoryGB is the Mac's memory, or a guess that offers every size.
 func hostMemoryGB() int {
-	out, err := exec.Command("/usr/sbin/sysctl", "-n", "hw.memsize").Output()
-	var bytes int64
-	if _, scan := fmt.Sscan(string(out), &bytes); err != nil || scan != nil {
+	size, err := unix.SysctlUint64("hw.memsize")
+	if err != nil {
 		return 64
 	}
-	return int(bytes >> 30)
+	return int(size >> 30)
 }
 
 // group is a titled card of settings.
@@ -229,17 +220,14 @@ func value(text func() string) {
 
 // choose is a popup at the end of a setting.
 func choose[T comparable](name string, chosen *ui.Signal[T], options []T, label func(T) string, set func(T)) {
-	ghost(name).Style(s.Padding(5, 8), s.Margin(0, -8, 0, 0)).Menu(func(menu *ui.Menu) {
+	popup(name, func() string { return label(chosen.Get()) }, func(menu *ui.Menu) {
 		for _, o := range options {
 			menu.Item(label(o)).Checked(chosen.Peek() == o).OnClick(func() {
 				chosen.Set(o)
 				set(o)
 			})
 		}
-	}).Children(func() {
-		ui.Text(func() string { return label(chosen.Get()) })
-		tinted("chevron.up.chevron.down", 10, s.Palette.TextMuted)
-	})
+	}).Style(s.Padding(5, 8), s.Margin(0, -8, 0, 0))
 }
 
 func (m *manager) settingsPage() {
@@ -249,10 +237,10 @@ func (m *manager) settingsPage() {
 	language := ui.NewSignal(saved.Language)
 	appearance := ui.NewSignal(map[string]int{"light": 1, "dark": 2}[saved.Appearance])
 	cpus, memory, patience := ui.NewSignal(filled.CPUs), ui.NewSignal(filled.Memory), ui.NewSignal(filled.Patience)
-	if !m.core.Peek().Busy {
-		now := readCore()
-		now.Problem = m.core.Peek().Problem
-		m.core.Set(now)
+	// Asking mihomo its version runs it: once is enough, what changes it here
+	// says so.
+	if m.core.Peek() == (core{}) {
+		m.core.Set(readCore())
 	}
 	source := ui.NewSignal(saved.ImageSource)
 	folder, apt := ui.NewSignal(saved.ImageURL), ui.NewSignal(saved.AptMirror)
@@ -270,8 +258,7 @@ func (m *manager) settingsPage() {
 				})
 				separator()
 				settingLine(tr("外观"), func() {
-					parts := ui.SegmentedBase(appearance)
-					parts.Group.Label(tr("外观")).Style(s.Padding(2), s.Gap(2), s.Radius(9), s.Background(s.Palette.Background))
+					parts := pills(appearance, tr("外观"))
 					parts.Group.OnChange(func() {
 						chosen := []string{"", "light", "dark"}[appearance.Peek()]
 						if keep(func(s *store.Settings) { s.Appearance = chosen }) {
@@ -340,7 +327,7 @@ func (m *manager) settingsPage() {
 
 			group(tr("系统镜像"), func() {
 				settingLine(tr("下载源"), func() {
-					ids := []string{}
+					var ids []string
 					for _, known := range engine.ImageSources {
 						ids = append(ids, known.ID)
 					}
@@ -383,7 +370,7 @@ func (m *manager) settingsPage() {
 					value(func() string { return shortPath(store.Root()) })
 					linkButton(tr("打开")).OnClick(func() {
 						if os.MkdirAll(store.Root(), 0o700) == nil {
-							exec.Command("/usr/bin/open", store.Root()).Start()
+							mygo.Shell.OpenPath(store.Root())
 						}
 					})
 				})

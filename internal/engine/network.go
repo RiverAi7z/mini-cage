@@ -67,8 +67,13 @@ func (n *network) close() {
 
 // startNetwork runs mihomo for the environment in dir. setting is the
 // environment's proxy, "" for the system's.
-func startNetwork(dir, setting string) (*network, error) {
+func startNetwork(dir, setting string) (_ *network, err error) {
 	n := &network{}
+	defer func() {
+		if err != nil {
+			n.close()
+		}
+	}()
 	var out proxy.Proxy
 	if setting == "" {
 		system, ok := SystemProxy()
@@ -89,7 +94,6 @@ func startNetwork(dir, setting string) (*network, error) {
 	}
 	port, err := freePort()
 	if err != nil {
-		n.close()
 		return nil, err
 	}
 	node := map[string]any{"name": "exit", "type": out.Scheme, "server": out.Host, "port": out.Port, "udp": false}
@@ -106,27 +110,23 @@ func startNetwork(dir, setting string) (*network, error) {
 	})
 	home := filepath.Join(dir, "mihomo")
 	if err := os.MkdirAll(home, 0o700); err != nil {
-		n.close()
 		return nil, err
 	}
 	path := filepath.Join(home, "config.yaml")
 	if err := os.WriteFile(path, config, 0o600); err != nil {
-		n.close()
 		return nil, err
 	}
 	log, err := os.Create(filepath.Join(home, "mihomo.log"))
 	if err != nil {
-		n.close()
 		return nil, err
 	}
+	defer log.Close()
 	mihomo, _ := mihomoPath()
 	cmd := exec.Command(mihomo, "-d", home, "-f", path)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
-		n.close()
 		return nil, err
 	}
-	log.Close()
 	n.mihomo, n.exited = cmd, make(chan struct{})
 	go func() { cmd.Wait(); close(n.exited) }()
 	n.address = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
@@ -137,13 +137,10 @@ func startNetwork(dir, setting string) (*network, error) {
 		}
 		select {
 		case <-n.exited:
-			n.mihomo = nil
-			n.close()
 			return nil, errors.New("mihomo 启动失败")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	n.close()
 	return nil, errors.New("mihomo 启动超时")
 }
 
@@ -173,23 +170,11 @@ func Test(ctx context.Context, setting string) (Result, error) {
 			return Result{}, err
 		}
 		defer bridge.Close()
-		transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			n, _ := strconv.Atoi(port)
-			return bridge.Dial(ctx, host, n)
-		}
+		transport.DialContext = proxy.DialContext(bridge.Dial)
 	}
-	client := &http.Client{Transport: transport, Timeout: 25 * time.Second}
+	client := &http.Client{Transport: transport}
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://claude.ai/cdn-cgi/trace", nil)
-	if err != nil {
-		return Result{}, err
-	}
-	req.Header.Set("User-Agent", "curl/8")
-	res, err := client.Do(req)
+	country, found, err := trace(ctx, client.Do, "https://claude.ai/cdn-cgi/trace")
 	if err != nil {
 		var unwrapped *url.Error
 		if errors.As(err, &unwrapped) {
@@ -197,15 +182,32 @@ func Test(ctx context.Context, setting string) (Result, error) {
 		}
 		return Result{}, err
 	}
+	if !found {
+		return Result{}, errors.New("claude.ai 返回异常")
+	}
+	return Result{country, time.Since(start)}, nil
+}
+
+// trace asks a cdn-cgi/trace page which country the request came from.
+func trace(ctx context.Context, do func(*http.Request) (*http.Response, error), address string) (country string, found bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("User-Agent", "curl/8")
+	res, err := do(req)
+	if err != nil {
+		return "", false, err
+	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 4096))
 	if err != nil {
-		return Result{}, err
+		return "", false, err
 	}
-	for _, line := range strings.Split(string(body), "\n") {
+	for line := range strings.SplitSeq(string(body), "\n") {
 		if country, ok := strings.CutPrefix(line, "loc="); ok {
-			return Result{country, time.Since(start)}, nil
+			return country, true, nil
 		}
 	}
-	return Result{}, errors.New("claude.ai 返回异常")
+	return "", false, nil
 }

@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -415,7 +416,7 @@ func TestSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newManager()
-	var fail error = fmt.Errorf("连不上下载源: dial tcp: i/o timeout")
+	var fail error = fmt.Errorf("%w: dial tcp: i/o timeout", engine.ErrUnreachable)
 	m.fetchReleases = func(context.Context) ([]engine.Release, error) {
 		if fail != nil {
 			return nil, fail
@@ -468,4 +469,56 @@ func TestSources(t *testing.T) {
 		t.Errorf("custom source %+v", got)
 	}
 	shot(t, tt, "settings-custom")
+}
+
+// The lines of the sidebar carry what else can be done with an environment.
+func TestSidebarMenu(t *testing.T) {
+	m, tt := start(t, "zh")
+	for _, name := range []string{"甲", "乙"} {
+		if _, err := store.Save(store.Env{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.refresh()
+	m.open(m.rows.Peek()[0].Env)
+	launched := 0
+	m.launch = func(string) error { launched++; return nil }
+	tt.Frame()
+	menu := []string{"打开共享文件夹", "-", "停止", "删除"}
+	shows := func(how string) {
+		t.Helper()
+		if got := tt.Menu(); !slices.Equal(got, menu) {
+			t.Fatalf("%s: the menu is %q", how, got)
+		}
+	}
+
+	// The ⋯ opens the menu and does nothing to the line it is on.
+	click(t, tt, "更多 乙")
+	shows("⋯")
+	if m.name.Peek() != "甲" || launched != 0 {
+		t.Errorf("the ⋯ chose %q and started %d", m.name.Peek(), launched)
+	}
+	tt.CloseMenu()
+
+	if err := tt.RightClick("乙"); err != nil {
+		t.Fatal(err)
+	}
+	shows("right click")
+	// Deleting one that is not on show leaves the one that is, and the page.
+	if err := tt.ChooseMenuItem("删除"); err != nil {
+		t.Fatal(err)
+	}
+	m.page.Set(pageSettings)
+	tt.Frame()
+	click(t, tt, "删除")
+	envs, _ := store.List()
+	if len(envs) != 1 || envs[0].Name != "甲" || m.name.Peek() != "甲" || m.page.Peek() != pageSettings {
+		t.Errorf("left %+v, on show %q, page %d", envs, m.name.Peek(), m.page.Peek())
+	}
+	m.page.Set(pageEnv)
+	tt.Frame()
+	if err := tt.Hover("甲"); err != nil {
+		t.Fatal(err)
+	}
+	shot(t, tt, "sidebar")
 }

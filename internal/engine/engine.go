@@ -5,11 +5,9 @@ package engine
 import (
 	"context"
 	"crypto/sha512"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -58,11 +56,7 @@ func resource(parts ...string) string {
 
 func writeStatus(id string, s Status) {
 	raw, _ := json.Marshal(s)
-	path := filepath.Join(store.EnvDir(id), "status.json")
-	// Replaced in one step: the manager reads it as it changes.
-	if os.WriteFile(path+".tmp", raw, 0o600) == nil {
-		os.Rename(path+".tmp", path)
-	}
+	store.Replace(filepath.Join(store.EnvDir(id), "status.json"), raw)
 }
 
 func setStatus(id, stage, message string) { writeStatus(id, Status{Stage: stage, Message: message}) }
@@ -97,14 +91,13 @@ func Read(id string) Status {
 
 // DesktopVersion is the Claude Desktop the environment has installed, if any.
 func DesktopVersion(id string) string {
-	raw, _ := os.ReadFile(filepath.Join(store.EnvDir(id), "ctl", "desktop-version"))
-	return strings.TrimSpace(string(raw))
+	return word(filepath.Join(store.EnvDir(id), "ctl", "desktop-version"))
 }
 
 // Country is the exit country the environment last found, such as "US".
 func Country(id string) string {
-	raw, _ := os.ReadFile(filepath.Join(store.EnvDir(id), "ctl", "region"))
-	if f := strings.Fields(string(raw)); len(f) > 0 && len(f[0]) == 2 && f[0] != "??" {
+	f := strings.Fields(word(filepath.Join(store.EnvDir(id), "ctl", "region")))
+	if len(f) > 0 && len(f[0]) == 2 && f[0] != "??" {
 		return f[0]
 	}
 	return ""
@@ -139,33 +132,33 @@ func Start(id string) error {
 	return nil
 }
 
-func signalPID(path string, sig syscall.Signal) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	return err == nil && pid > 1 && syscall.Kill(pid, sig) == nil
-}
+// The signals a running environment is told things with.
+const (
+	signalStop   = syscall.SIGTERM
+	signalResume = syscall.SIGUSR1
+	// Ignored by whatever has not asked for it, unlike SIGUSR2.
+	signalFocus = syscall.SIGINFO
+)
 
-// Stop shuts the environment down.
-func Stop(id string) {
+func signalEngine(id string, sig syscall.Signal) {
 	if !store.Running(id) {
 		return
 	}
-	// The engine passes it on to the machine, or gives up what it is doing.
-	signalPID(filepath.Join(store.EnvDir(id), "engine.pid"), syscall.SIGTERM)
-}
-
-// Resume asks a paused environment to check its way out and go on.
-func Resume(id string) {
-	if store.Running(id) {
-		signalPID(filepath.Join(store.EnvDir(id), "engine.pid"), syscall.SIGUSR1)
+	pid, err := strconv.Atoi(word(filepath.Join(store.EnvDir(id), "engine.pid")))
+	if err == nil && pid > 1 {
+		syscall.Kill(pid, sig)
 	}
 }
 
+// Stop shuts the environment down: the engine passes it on to the machine, or
+// gives up what it is doing.
+func Stop(id string) { signalEngine(id, signalStop) }
+
+// Resume asks a paused environment to check its way out and go on.
+func Resume(id string) { signalEngine(id, signalResume) }
+
 // Focus brings the environment's window to the front.
-func Focus(id string) { signalPID(filepath.Join(store.EnvDir(id), "pid"), syscall.SIGUSR2) }
+func Focus(id string) { signalEngine(id, signalFocus) }
 
 // Run is the engine process.
 func Run(id string) error {
@@ -178,8 +171,9 @@ func Run(id string) error {
 		return err
 	}
 	// Asked for by Resume; unheard, the signal would end the process.
-	resume := make(chan os.Signal, 1)
-	signal.Notify(resume, syscall.SIGUSR1)
+	resume, focus := make(chan os.Signal, 1), make(chan os.Signal, 1)
+	signal.Notify(resume, signalResume)
+	signal.Notify(focus, signalFocus)
 	lock, err := store.Lock(filepath.Join(dir, "engine.lock"), false)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return errors.New("环境已在运行")
@@ -190,18 +184,14 @@ func Run(id string) error {
 	os.WriteFile(filepath.Join(dir, "engine.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 
 	// SIGTERM stops whatever child is running; the deferred cleanup follows.
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-	cancelled := make(chan struct{})
-	go func() { <-stop; close(cancelled) }()
+	ctx, stop := signal.NotifyContext(context.Background(), signalStop, syscall.SIGINT)
+	defer stop()
 
 	os.Remove(filepath.Join(dir, "hold"))
 	defer os.Remove(filepath.Join(dir, "hold"))
-	err = run(env, dir, cancelled, resume)
-	select {
-	case <-cancelled:
+	err = run(ctx, env, dir, resume, focus)
+	if ctx.Err() != nil {
 		err = nil
-	default:
 	}
 	if err != nil {
 		setStatus(id, StageError, err.Error())
@@ -211,7 +201,7 @@ func Run(id string) error {
 	return nil
 }
 
-func run(env store.Env, dir string, cancelled <-chan struct{}, resume <-chan os.Signal) error {
+func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os.Signal) error {
 	for _, name := range []string{"ctl", "share"} {
 		// The guest user has another uid; dir itself is private.
 		path := filepath.Join(dir, name)
@@ -248,7 +238,7 @@ func run(env store.Env, dir string, cancelled <-chan struct{}, resume <-chan os.
 			}
 		}
 		report := func(percent float64) { way.set(StageBase, percent*booting/100) }
-		if err := ensureBase(cancelled, report); err != nil {
+		if err := ensureBase(ctx, report); err != nil {
 			return fmt.Errorf("系统安装失败: %w", err)
 		}
 		// An APFS clone: instant, and takes space only as it diverges.
@@ -313,15 +303,24 @@ func run(env store.Env, dir string, cancelled <-chan struct{}, resume <-chan os.
 			boot(bootPercent(ctl))
 		}
 	})()
-	return runVM(cancelled, guard.changed, "--dir", dir, "--name", env.Name, "--relay", door.address(),
+	return runVM(ctx, guard.changed, focus, "--dir", dir, "--name", env.Name, "--relay", door.address(),
 		"--share", env.SharedDir(), "--lang", store.Language(), "--appearance", settings.Appearance,
 		"--cpus", strconv.Itoa(settings.CPUs), "--memory", strconv.Itoa(settings.Memory))
 }
 
-// runVM runs the virtual machine helper until the guest powers off.
-func runVM(cancelled <-chan struct{}, changed <-chan struct{}, args ...string) error {
-	cmd := exec.Command(resource("CageVM.app", "Contents", "MacOS", "CageVM"), args...)
+// runVM runs the virtual machine helper until the guest powers off, passing on
+// what arrives on changed and focus.
+func runVM(ctx context.Context, changed <-chan struct{}, focus <-chan os.Signal, args ...string) error {
+	cmd := exec.CommandContext(ctx, resource("CageVM.app", "Contents", "MacOS", "CageVM"), args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	// Asked to shut down first, and killed if it has not by then.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 20 * time.Second
+	// Asked for while there was no window yet: it opens in front anyway.
+	select {
+	case <-focus:
+	default:
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -332,32 +331,39 @@ func runVM(cancelled <-chan struct{}, changed <-chan struct{}, args ...string) e
 		case <-changed:
 			// To pause or go on, as the file "hold" says.
 			cmd.Process.Signal(syscall.SIGUSR1)
+		case <-focus:
+			cmd.Process.Signal(syscall.SIGUSR2)
 		case err := <-done:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
 				return errors.New("虚拟机异常退出")
 			}
 			return nil
-		case <-cancelled:
-			cmd.Process.Signal(syscall.SIGTERM)
-			select {
-			case <-done:
-			case <-time.After(20 * time.Second):
-				cmd.Process.Kill()
-				<-done
-			}
-			return errors.New("已停止")
 		}
 	}
 }
 
-func baseReady() bool {
-	version, err := os.ReadFile(filepath.Join(store.BaseDir(), "ok"))
-	return err == nil && string(version) == baseVersion
+// Base reports the installed system image: when it was made, and whether it is
+// the one this version of the app would make.
+func Base() (made time.Time, current bool) {
+	info, err := os.Stat(filepath.Join(store.BaseDir(), "ok"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), baseReady()
 }
+
+// DiscardBase has the next new environment install the system afresh, with the
+// latest packages. Existing environments keep their own disks.
+func DiscardBase() error { return remove(filepath.Join(store.BaseDir(), "ok")) }
+
+func baseReady() bool { return word(filepath.Join(store.BaseDir(), "ok")) == baseVersion }
 
 // ensureBase installs the guest system once; environments are clones of it.
 // report hears how far it is, from 0 to 100.
-func ensureBase(cancelled <-chan struct{}, report func(float64)) error {
+func ensureBase(ctx context.Context, report func(float64)) error {
 	base := store.BaseDir()
 	img := filepath.Join(base, "img")
 	if err := os.MkdirAll(img, 0o700); err != nil {
@@ -380,12 +386,16 @@ func ensureBase(cancelled <-chan struct{}, report func(float64)) error {
 		return nil
 	}
 	var mu sync.Mutex
-	own := report
+	own, written := report, ""
 	report = func(percent float64) {
 		mu.Lock()
 		defer mu.Unlock()
 		own(percent)
-		os.WriteFile(shared, []byte(strconv.FormatFloat(percent, 'f', 1, 64)), 0o600)
+		// Heard with every piece downloaded: written only when it reads anew.
+		if now := strconv.FormatFloat(percent, 'f', 1, 64); now != written {
+			written = now
+			os.WriteFile(shared, []byte(now), 0o600)
+		}
 	}
 	report(0)
 	defer os.Remove(shared)
@@ -396,8 +406,8 @@ func ensureBase(cancelled <-chan struct{}, report func(float64)) error {
 	if err != nil {
 		return err
 	}
-	if err := fetchImage(downloader(), source.Folder, img, cancelled, func(at float64) { report(20 * at) }); err != nil {
-		if errors.Is(err, errUnreachable) {
+	if err := fetchImage(ctx, downloader(), source.Folder, img, func(at float64) { report(20 * at) }); err != nil {
+		if errors.Is(err, ErrUnreachable) {
 			return fmt.Errorf("连不上下载源，请在设置里换一个，或检查系统代理: %w", err)
 		}
 		return err
@@ -450,7 +460,7 @@ func ensureBase(cancelled <-chan struct{}, report func(float64)) error {
 	report(23)
 	ctl := filepath.Join(base, "ctl")
 	stop := watch(func() { report(setupPercent(ctl)) })
-	err = runVM(cancelled, nil, args...)
+	err = runVM(ctx, nil, nil, args...)
 	stop()
 	if err != nil {
 		return err
@@ -462,33 +472,8 @@ func ensureBase(cancelled <-chan struct{}, report func(float64)) error {
 	return os.WriteFile(filepath.Join(base, "ok"), []byte(baseVersion), 0o600)
 }
 
-// counting tells done the share of total read so far.
-type counting struct {
-	io.Reader
-	read, total int64
-	done        func(float64)
-}
-
-func (c *counting) Read(p []byte) (int, error) {
-	n, err := c.Reader.Read(p)
-	c.read += int64(n)
-	if c.total > 0 {
-		c.done(float64(c.read) / float64(c.total))
-	}
-	return n, err
-}
-
 // fetchImage leaves the verified cloud image of the folder at source in dir.
-func fetchImage(client *http.Client, source, dir string, cancelled <-chan struct{}, done func(float64)) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		select {
-		case <-cancelled:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+func fetchImage(ctx context.Context, client *http.Client, source, dir string, done func(float64)) error {
 	sums, err := text(ctx, client, source+"SHA512SUMS")
 	if err != nil {
 		return err
@@ -503,24 +488,14 @@ func fetchImage(client *http.Client, source, dir string, cancelled <-chan struct
 		return errors.New("校验清单里没有该镜像")
 	}
 	path := filepath.Join(dir, image)
-	sum := func() string {
-		f, err := os.Open(path)
-		if err != nil {
-			return ""
-		}
-		defer f.Close()
-		h := sha512.New()
-		io.Copy(h, f)
-		return hex.EncodeToString(h.Sum(nil))
-	}
-	if sum() == want {
+	if sum, err := fileSum(path, sha512.New()); err == nil && sum == want {
 		return nil
 	}
 	os.Remove(path)
 	if err := download(ctx, client, source+image, path, done); err != nil {
 		return err
 	}
-	if sum() != want {
+	if sum, err := fileSum(path, sha512.New()); err != nil || sum != want {
 		os.Remove(path)
 		return errors.New("镜像校验不通过")
 	}

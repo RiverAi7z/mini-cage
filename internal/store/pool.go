@@ -1,9 +1,6 @@
 package store
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 )
@@ -18,17 +15,7 @@ type Node struct {
 
 func poolFile() string { return filepath.Join(Root(), "proxies.json") }
 
-func Pool() ([]Node, error) {
-	raw, err := os.ReadFile(poolFile())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var nodes []Node
-	return nodes, json.Unmarshal(raw, &nodes)
-}
+func Pool() ([]Node, error) { return readJSON[[]Node](poolFile()) }
 
 func SavePool(nodes []Node) error { return writeJSON(poolFile(), nodes) }
 

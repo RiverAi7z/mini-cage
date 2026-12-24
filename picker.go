@@ -71,14 +71,11 @@ func (m *manager) openPicker() {
 }
 
 // pick makes a proxy of the pool the environment's; "" is the system's.
-func (m *manager) pick(setting, scheme string) {
+func (m *manager) pick(setting string) {
 	m.picking.Set(false)
 	m.address.Set(setting)
 	m.tested.Set(test{})
-	if setting != "" {
-		m.scheme.Set(max(0, slices.Index(schemes, scheme)))
-		m.entered.Set(true)
-	}
+	m.enterProxy()
 }
 
 // pickerLine is one line of the picker: a mark, what it is, and a note.
@@ -103,13 +100,13 @@ func (m *manager) poolPicker(anchor ui.Element) {
 		search.Label(tr("搜索地址、国家或环境"))
 		search.OnSubmit(func() {
 			if list := m.choices(); len(list) > 0 {
-				m.pick(list[0].Proxy, list[0].Scheme)
+				m.pick(list[0].Proxy)
 			}
 		})
 		search.Focus()
 		pickerLine(tr("系统代理"), func() bool { return m.address.Get() == "" },
 			func() { tinted("desktopcomputer", 12, s.Palette.TextMuted) }, "").
-			OnClick(func() { m.pick("", "") })
+			OnClick(func() { m.pick("") })
 		separator()
 		ui.Show(func() bool { return len(m.choices()) == 0 }, func() {
 			ui.Text(func() string {
@@ -124,16 +121,8 @@ func (m *manager) poolPicker(anchor ui.Element) {
 				if c.Latency > 0 {
 					note = strings.TrimSuffix(fmt.Sprintf("%d ms · %s", c.Latency, c.UsedBy), " · ")
 				}
-				pickerLine(c.Address, func() bool { return m.address.Get() == c.Proxy }, func() {
-					switch {
-					case c.Failed != "":
-						tinted("xmark.octagon.fill", 12, s.Palette.Danger)
-					case c.Country != "":
-						ui.Text(flag(c.Country))
-					default:
-						tinted("circle.dashed", 12, s.Palette.TextMuted)
-					}
-				}, note).OnClick(func() { m.pick(c.Proxy, c.Scheme) })
+				pickerLine(c.Address, func() bool { return m.address.Get() == c.Proxy },
+					func() { nodeMark(c.Node, 12) }, note).OnClick(func() { m.pick(c.Proxy) })
 			}).RowHeight(32).Label(tr("代理池")).Style(s.MaxHeight(32 * 8))
 		})
 		separator()

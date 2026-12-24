@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +22,7 @@ import (
 // The manager and the machine's window put it into words.
 const (
 	HoldOffline  = "offline"       // the proxy or the network is gone
-	HoldAgain    = "offline again" // and still was when asked to go on
+	HoldAgain    = "offline-again" // and still was when asked to go on
 	HoldChecking = "checking"
 	HoldMoved    = "moved" // followed by the two countries
 )
@@ -148,26 +147,8 @@ func (p *probe) check(ctx context.Context) (string, error) {
 		p.transport.CloseIdleConnections()
 		p.renewed = time.Now()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "curl/8")
-	res, err := p.transport.RoundTrip(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, 4096))
-	if err != nil {
-		return "", err
-	}
-	for line := range strings.SplitSeq(string(body), "\n") {
-		if country, ok := strings.CutPrefix(line, "loc="); ok {
-			return country, nil
-		}
-	}
-	return "", nil
+	country, _, err := trace(ctx, p.transport.RoundTrip, probeURL)
+	return country, err
 }
 
 type guard struct {
@@ -202,8 +183,7 @@ func (g *guard) say(why string) {
 	if why == "" {
 		os.Remove(g.file)
 	} else {
-		os.WriteFile(g.file+".tmp", []byte(why), 0o600)
-		os.Rename(g.file+".tmp", g.file)
+		store.Replace(g.file, []byte(why))
 	}
 	select {
 	case g.changed <- struct{}{}:

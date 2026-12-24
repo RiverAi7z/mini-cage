@@ -62,7 +62,7 @@ def show(wanted):
         launch(sys.argv[1:])
 
 
-front, ticks = '', 0
+front, seen, ticks = '', '', 0
 while True:
     time.sleep(0.3)
     try:
@@ -80,8 +80,12 @@ while True:
         if 'Iconic' in prop('-id', w, 'WM_STATE'):
             activate(w)
     active = ids('_NET_ACTIVE_WINDOW')
-    now = kind(active[0]) if active and int(active[0], 16) else ''
-    if now and now != front:
-        front = now
-        with open('/mnt/ctl/front', 'w') as f:
-            f.write(front)
+    if not active or active[0] == seen or not int(active[0], 16):
+        continue
+    now = kind(active[0])
+    if now:
+        seen = active[0]
+        if now != front:
+            front = now
+            with open('/mnt/ctl/front', 'w') as f:
+                f.write(front)
