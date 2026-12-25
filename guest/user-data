@@ -9,26 +9,27 @@ write_files:
   - path: /etc/sudoers.d/cage
     permissions: "0440"
     content: |
-      cage ALL=(root) NOPASSWD: /usr/sbin/poweroff, /usr/bin/timedatectl set-timezone *, /usr/local/sbin/cage-desktop ""
-  - path: /usr/local/sbin/cage-desktop
+      cage ALL=(root) NOPASSWD: /usr/sbin/poweroff, /usr/bin/timedatectl set-timezone *, /usr/local/sbin/cage-install claude-desktop, /usr/local/sbin/cage-install google-chrome-stable
+  - path: /usr/local/sbin/cage-install
     permissions: "0755"
     content: |
       #!/bin/sh
-      # Installs the newest Claude Desktop, or brings the installed one up to
-      # date. It is not part of the system image: it changes too often.
+      # Installs the newest version of a package from its maker's own
+      # repository, or brings the installed one up to date: Claude Desktop, and
+      # Google Chrome.
       set -e
       export DEBIAN_FRONTEND=noninteractive
-      only="-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/claude-desktop.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0"
+      only="-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/$1.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0"
       # A machine closed in the middle of an install leaves it to finish.
       dpkg --configure -a
       apt-get $only update --error-on=any
       # apt's own count of its progress, for the host to show.
       : > /mnt/ctl/apt-status
-      install() { apt-get -o APT::Status-Fd=3 install -y --no-install-recommends claude-desktop 3>> /mnt/ctl/apt-status; }
-      install || {
+      install() { apt-get -o APT::Status-Fd=3 install -y --no-install-recommends "$1" 3>> /mnt/ctl/apt-status; }
+      install "$1" || {
         # It wants newer libraries than the lists from setup know.
         apt-get update --error-on=any
-        install
+        install "$1"
       }
       apt-get clean
   - path: /etc/default/keyboard
@@ -109,7 +110,13 @@ write_files:
           <application type="normal"><decor>no</decor><maximized>yes</maximized></application>
         </applications>
       </openbox_config>
-  - path: /etc/chromium/policies/managed/cage.json
+  # Chrome's own package is not to add a repository: setup adds one, with a
+  # key it has checked.
+  - path: /etc/default/google-chrome
+    content: |
+      repo_add_once="false"
+      repo_reenable_on_distupgrade="false"
+  - path: /etc/opt/chrome/policies/managed/cage.json
     content: |
       {
         "ProxySettings": {"ProxyMode": "fixed_servers", "ProxyServer": "http://127.0.0.1:3128"},
@@ -118,6 +125,8 @@ write_files:
         "BrowserSignin": 0,
         "DownloadDirectory": "/mnt/share",
         "DefaultBrowserSettingEnabled": false,
+        "PrivacySandboxPromptEnabled": false,
+        "PromotionsEnabled": false,
         "MetricsReportingEnabled": false
       }
   - path: /usr/share/xsessions/cage.desktop
@@ -169,14 +178,21 @@ write_files:
       retry apt-get -o APT::Status-Fd=3 install -y --no-install-recommends 3>> /mnt/ctl/apt-status \
         xserver-xorg-core xserver-xorg-input-libinput libgl1-mesa-dri x11-xserver-utils x11-utils x11-xkb-utils xkb-data \
         lightdm lightdm-gtk-greeter openbox dbus-user-session dbus-x11 libpam-systemd xdg-utils \
-        chromium chromium-sandbox chromium-l10n ca-certificates curl gnupg gnome-keyring spice-vdagent \
+        ca-certificates curl gnupg gnome-keyring spice-vdagent \
         fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
         fonts-noto-cjk fonts-noto-color-emoji locales scrot git openssh-client
       key=/usr/share/keyrings/claude-desktop-archive-keyring.asc
       retry curl -fsSLo $key https://downloads.claude.ai/claude-desktop/key.asc
       gpg --show-keys --with-colons $key | grep -q '^fpr:::::::::31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE:'
       echo "deb [arch=arm64 signed-by=$key] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list
+      key=/usr/share/keyrings/cage-google-chrome.asc
+      retry curl -fsSLo $key https://dl.google.com/linux/linux_signing_key.pub
+      gpg --show-keys --with-colons $key | grep -q '^fpr:::::::::EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796:'
+      echo "deb [arch=arm64 signed-by=$key] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome-stable.list
       retry apt-get update --error-on=any
+      : > /mnt/ctl/apt-status
+      step browser
+      retry apt-get -o APT::Status-Fd=3 install -y --no-install-recommends google-chrome-stable 3>> /mnt/ctl/apt-status
       step finish
       sed -i 's/^# *\(zh_CN.UTF-8\)/\1/; s/^# *\(en_US.UTF-8\)/\1/' /etc/locale.gen
       locale-gen

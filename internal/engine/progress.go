@@ -101,7 +101,9 @@ func setupPercent(ctl string) float64 {
 	case "update":
 		return 26
 	case "packages":
-		return apt(filepath.Join(ctl, "apt-status"), 28, 94)
+		return apt(filepath.Join(ctl, "apt-status"), 28, 80)
+	case "browser":
+		return apt(filepath.Join(ctl, "apt-status"), 80, 94)
 	case "finish":
 		return 96
 	}

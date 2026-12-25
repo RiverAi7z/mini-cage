@@ -21,15 +21,19 @@ import (
 type row struct {
 	store.Env
 	engine.Status
-	Country string
-	Version string // of Claude Desktop
+	Country  string
+	Version  string // of Claude Desktop
+	Chrome   string // the version the environment last started with
+	Outdated bool   // its system is yet to be replaced
+	Size     int64  // on disk
 }
 
 func load() []row {
 	envs, _ := store.List()
 	rows := make([]row, len(envs))
 	for i, e := range envs {
-		rows[i] = row{Env: e, Status: engine.Read(e.ID), Country: engine.Country(e.ID)}
+		rows[i] = row{Env: e, Status: engine.Read(e.ID), Country: engine.Country(e.ID),
+			Chrome: engine.BrowserVersion(e.ID), Outdated: engine.Outdated(e.ID), Size: size(e.ID)}
 		if e.Type == store.Desktop {
 			rows[i].Version = engine.DesktopVersion(e.ID)
 		}
@@ -68,7 +72,7 @@ func (r row) state() string {
 	case engine.StageRunning:
 		return tr("运行中")
 	case engine.StageBase:
-		return tr("首次使用，正在安装系统")
+		return tr("正在安装系统")
 	case engine.StageBoot:
 		return tr("启动中")
 	case engine.StageDesktop:
@@ -77,6 +81,8 @@ func (r row) state() string {
 			return tr("正在安装 Claude 桌面版")
 		case "failed":
 			return tr("安装失败，正在重试")
+		case "upgrade":
+			return tr("正在升级系统")
 		}
 		return tr("正在检查更新")
 	case engine.StageError:
@@ -111,6 +117,11 @@ type manager struct {
 	deleting *ui.Signal[bool]
 	question *ui.Signal[string]
 	doomed   string // the environment the question is about
+	// exporting is the environment a backup is being written of.
+	exporting *ui.Signal[string]
+	importing *ui.Signal[bool]
+	// newer is the version of a newer Cage there is, or "".
+	newer *ui.Signal[string]
 	// pointed is the environment whose line the pointer is on.
 	pointed *ui.Signal[string]
 
@@ -142,6 +153,9 @@ func newManager() *manager {
 		deleting:      ui.NewSignal(false),
 		question:      ui.NewSignal(""),
 		pointed:       ui.NewSignal(""),
+		exporting:     ui.NewSignal(""),
+		importing:     ui.NewSignal(false),
+		newer:         ui.NewSignal(""),
 		form:          newForm(),
 		pool:          newPoolPage(),
 
@@ -276,7 +290,7 @@ func schemeSwitch(selected *ui.Signal[int], disabled func() bool) {
 	parts := pills(selected, tr("协议"))
 	parts.Group.Style(s.FontSize(11)).Disabled(disabled)
 	parts.Group.Children(func() {
-		for i, label := range []string{"SOCKS5", "HTTP"} {
+		for i, label := range []string{"HTTP", "SOCKS5"} {
 			segment(parts, selected, i, label).Style(s.Padding(4, 9)).Children(func() { ui.Text(label) })
 		}
 	})
@@ -330,11 +344,15 @@ func (m *manager) view() {
 	go func() {
 		tick := time.NewTicker(700 * time.Millisecond)
 		defer tick.Stop()
-		for {
+		for n := 0; ; n++ {
 			select {
 			case <-closed:
 				return
 			case <-tick.C:
+				// Disks grow slowly: every few seconds is often enough.
+				if n%8 == 0 {
+					measure()
+				}
 				rows := load()
 				c.Post(func() { m.rows.Set(rows) })
 			}
@@ -417,11 +435,19 @@ func item(label string, selected func() bool) ui.Element {
 func (m *manager) sidebar() {
 	dragStrip(func() {})
 	ui.Column().Style(s.Grow(1), s.Padding(0, 8, 8, 8), s.Gap(2)).Children(func() {
-		add := item(tr("新建环境"), func() bool { return m.page.Get() == pageEnv && m.selected.Get() == "" })
-		add.OnClick(m.create).Children(func() {
-			ui.Row().Style(s.Width(18), s.Height(18), s.Radius(9), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(s.Palette.Accent)).Children(func() { tinted("plus", 9, s.Palette.AccentText) })
-			ui.Text(tr("新建环境")).Style(s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent))
+		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+			add := item(tr("新建环境"), func() bool { return m.page.Get() == pageEnv && m.selected.Get() == "" })
+			add.Style(s.Grow(1))
+			add.OnClick(m.create).Children(func() {
+				ui.Row().Style(s.Width(18), s.Height(18), s.Radius(9), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.Palette.Accent)).Children(func() { tinted("plus", 9, s.Palette.AccentText) })
+				ui.Text(tr("新建环境")).Style(s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent))
+			})
+			ui.Show(func() bool { return m.importing.Get() }, func() {
+				ui.Spinner().Label(tr("正在导入"))
+			}, func() {
+				iconButton("square.and.arrow.down", tr("导入环境"), 13).OnClick(m.importEnv)
+			})
 		})
 		// Worth searching once they no longer show at a glance.
 		ui.Show(func() bool { return len(m.rows.Get()) > searchFrom }, func() {
@@ -439,6 +465,12 @@ func (m *manager) sidebar() {
 			item(label, func() bool { return m.page.Get() == nav.page }).OnClick(func() { m.page.Set(nav.page) }).Children(func() {
 				ui.Row().Style(s.Width(18), s.Justify(s.Center)).Children(func() { tinted(nav.icon, 13, s.Palette.TextMuted) })
 				ui.Text(label)
+				if nav.page == pageSettings {
+					ui.Show(func() bool { return m.newer.Get() != "" }, func() {
+						ui.Spacer()
+						ui.Box().Label(tr("新版本")).Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(s.Palette.Accent))
+					})
+				}
 			})
 		}
 	})
@@ -526,9 +558,10 @@ func (m *manager) envMenu(id string) func(*ui.Menu) {
 	return func(menu *ui.Menu) {
 		r := m.find(id)
 		menu.Item(tr("打开共享文件夹")).OnClick(func() { openShare(r.Env) })
+		menu.Item(tr("导出") + "…").Disabled(r.alive() || m.exporting.Peek() != "").OnClick(func() { m.export(id) })
 		menu.Separator()
 		menu.Item(tr("停止")).Disabled(!r.alive()).OnClick(func() { engine.Stop(id) })
-		menu.Item(tr("删除")).Disabled(r.alive()).OnClick(func() {
+		menu.Item(tr("删除")).Disabled(r.alive() || m.exporting.Peek() == id).OnClick(func() {
 			m.doomed = id
 			m.question.Set(tr("删除") + " “" + r.Name + "”?")
 			m.deleting.Set(true)

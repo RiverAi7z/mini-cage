@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,8 @@ type Env struct {
 	Locale string `json:"locale,omitempty"`
 	// Workdir is the folder of the Mac the guest works in; "" for a private one.
 	Workdir string `json:"workdir,omitempty"`
+	// HoldBrowser keeps the Chrome it has instead of updating it at each start.
+	HoldBrowser bool `json:"holdBrowser,omitempty"`
 }
 
 // SharedDir is the folder the environment sees of the Mac.
@@ -150,11 +153,9 @@ func Save(e Env) (Env, error) {
 		return e, err
 	}
 	if e.ID == "" {
-		b := make([]byte, 6)
-		if _, err := rand.Read(b); err != nil {
+		if e.ID, err = newID(); err != nil {
 			return e, err
 		}
-		e.ID = hex.EncodeToString(b)
 		return e, write(append(envs, e))
 	}
 	i := slices.IndexFunc(envs, func(other Env) bool { return other.ID == e.ID })
@@ -163,6 +164,28 @@ func Save(e Env) (Env, error) {
 	}
 	envs[i] = e
 	return e, write(envs)
+}
+
+func newID() (string, error) {
+	b := make([]byte, 6)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+
+// Usage is the space an environment takes, in bytes. A disk shares what it has
+// not changed with the system it was cloned from, and that is counted here too.
+func Usage(id string) (total int64) {
+	filepath.WalkDir(EnvDir(id), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+					total += stat.Blocks * 512
+				}
+			}
+		}
+		return nil
+	})
+	return total
 }
 
 // Delete removes the environment and everything it kept.

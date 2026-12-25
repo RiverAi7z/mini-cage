@@ -468,6 +468,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMac
             switch stage {
             case "install": caption.stringValue = english ? "Installing Claude Desktop" : "正在安装 Claude 桌面版"
             case "update": caption.stringValue = english ? "Checking for updates" : "正在检查更新"
+            case "upgrade": caption.stringValue = english ? "Upgrading the system" : "正在升级系统"
             case "failed": caption.stringValue = english ? "Install failed, retrying" : "安装失败，正在重试"
             default: caption.stringValue = english ? "Starting" : "启动中"
             }

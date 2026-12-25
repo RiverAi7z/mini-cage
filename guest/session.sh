@@ -5,6 +5,34 @@ SCALE=$(cat /mnt/ctl/scale 2>/dev/null || echo 2)
 # How far the start has got, for the host's progress bar.
 step() { echo "$1" > /mnt/ctl/step; }
 step session
+# The environment is moving to a newer system. All it keeps of its own is the
+# home folder, so the old system packs it up for the new one.
+if [ "$TYPE" = pack ]; then
+  tar -C "$HOME" -cf /mnt/ctl/home.tar.part --exclude=./.cache --exclude='Code Cache' \
+      --exclude=GPUCache --exclude='Singleton*' .
+  # 1 is a file that changed as it was read.
+  [ $? -le 1 ] && sync && mv /mnt/ctl/home.tar.part /mnt/ctl/home.tar
+  sudo /usr/sbin/poweroff
+  exit
+fi
+# And the new one unpacks it, before anything writes there.
+if [ -f /mnt/ctl/home.tar ] && [ ! -e /mnt/ctl/unpacked ]; then
+  echo upgrade > /mnt/ctl/stage
+  if tar -C "$HOME" -xpf /mnt/ctl/home.tar; then
+    # The browser was Debian's Chromium: Chrome takes over what it kept.
+    if [ -d "$HOME/.config/chromium" ]; then
+      rm -rf "$HOME/.config/google-chrome"
+      mv "$HOME/.config/chromium" "$HOME/.config/google-chrome"
+    fi
+    sync
+    touch /mnt/ctl/unpacked
+    rm -f /mnt/ctl/stage
+  else
+    touch /mnt/ctl/unpack-failed
+    sudo /usr/sbin/poweroff
+    exit
+  fi
+fi
 # Only a system that catches up its clock afterwards may be frozen.
 systemctl is-active -q cage-clock && touch /mnt/ctl/freezes
 /usr/local/bin/cage-relay &
@@ -61,15 +89,24 @@ if [ -e /mnt/ctl/debug ]; then
    done) &
 fi
 # Browser languages, and no window buttons.
-python3 /mnt/ctl/region.py prefs "$HOME/.config/chromium" "$LOCALE"
+python3 /mnt/ctl/region.py prefs "$HOME/.config/google-chrome" "$LOCALE"
 shown() { (sleep 3; touch /mnt/ctl/ready) & }
+
+step desktop
+# The newest Chrome, unless the environment is to stay on the one it has.
+if [ "$(cat /mnt/ctl/hold-browser 2>/dev/null)" != 1 ]; then
+  echo update > /mnt/ctl/stage
+  # An installed one still opens when the update cannot be had.
+  sudo /usr/local/sbin/cage-install google-chrome-stable
+  rm -f /mnt/ctl/stage
+fi
+dpkg-query -W -f '${Version}' google-chrome-stable > /mnt/ctl/browser-version
 
 if [ "$TYPE" = desktop ]; then
   # The newest version, before it starts. The host says what is taking time, and
   # an installed one still opens when the update cannot be had.
-  step desktop
   if command -v claude-desktop >/dev/null; then echo update; else echo install; fi > /mnt/ctl/stage
-  until sudo /usr/local/sbin/cage-desktop || command -v claude-desktop >/dev/null; do
+  until sudo /usr/local/sbin/cage-install claude-desktop || command -v claude-desktop >/dev/null; do
     echo failed > /mnt/ctl/stage
     sleep 15
     echo install > /mnt/ctl/stage
@@ -80,7 +117,7 @@ if [ "$TYPE" = desktop ]; then
   shown
   # The keyring holds the sign-in; the browser completes it.
   eval "$(gnome-keyring-daemon --start --components=secrets)"
-  xdg-settings set default-web-browser chromium.desktop
+  xdg-settings set default-web-browser google-chrome.desktop
   APP="claude-desktop --proxy-server=http://127.0.0.1:3128 --force-webrtc-ip-handling-policy=disable_non_proxied_udp --lang=$LOCALE"
   # Window keeping, and the switch to the browser and back in the host's title bar.
   SCALE="$SCALE" python3 /mnt/ctl/windows.py $APP &
@@ -98,7 +135,7 @@ else
   python3 /mnt/ctl/windows.py &
   step app
   shown
-  until chromium --no-first-run --no-default-browser-check --password-store=basic \
+  until google-chrome-stable --no-first-run --no-default-browser-check --password-store=basic \
       --start-maximized --force-device-scale-factor="$SCALE" https://claude.ai/login; do
     sleep 5
   done

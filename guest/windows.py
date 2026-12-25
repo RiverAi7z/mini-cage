@@ -29,7 +29,7 @@ def ids(name):
 
 def kind(window):
     name = prop('-id', window, 'WM_CLASS').lower()
-    return 'browser' if 'chromium' in name else 'claude' if 'claude' in name else ''
+    return 'browser' if 'google-chrome' in name else 'claude' if 'claude' in name else ''
 
 
 def activate(window):
@@ -56,7 +56,7 @@ def show(wanted):
             if ids('_NET_ACTIVE_WINDOW')[:1] == found[-1:]:
                 break
     elif wanted == 'browser':
-        launch(['chromium', '--no-first-run', '--no-default-browser-check', '--start-maximized',
+        launch(['google-chrome-stable', '--no-first-run', '--no-default-browser-check', '--start-maximized',
                 '--force-device-scale-factor=' + os.environ.get('SCALE', '2'), 'https://claude.ai/login'])
     elif sys.argv[1:]:
         launch(sys.argv[1:])

@@ -17,7 +17,7 @@ import (
 	"minicage/internal/store"
 )
 
-var schemes = []string{"socks5", "http"}
+var schemes = []string{"http", "socks5"}
 
 // kinds are the types of environment, in the order the switch shows them.
 var kinds = []string{store.Browser, store.Desktop}
@@ -52,8 +52,10 @@ type form struct {
 	locale        *ui.Signal[string]
 	workdir       *ui.Signal[string]
 	kind, scheme  *ui.Signal[int]
-	tested        *ui.Signal[test]
-	problem       *ui.Signal[string]
+	// update: the environment's Chrome is updated at each start.
+	update  *ui.Signal[bool]
+	tested  *ui.Signal[test]
+	problem *ui.Signal[string]
 	// entered: the proxy is done with, and shows as its host and port alone.
 	entered *ui.Signal[bool]
 	refocus bool // back into the proxy field
@@ -69,6 +71,7 @@ func newForm() form {
 		workdir:  ui.NewSignal(""),
 		kind:     ui.NewSignal(0),
 		scheme:   ui.NewSignal(0),
+		update:   ui.NewSignal(true),
 		tested:   ui.NewSignal(test{}),
 		problem:  ui.NewSignal(""),
 		entered:  ui.NewSignal(false),
@@ -84,11 +87,12 @@ func (m *manager) open(e store.Env) {
 	m.address.Set(e.Proxy)
 	m.entered.Set(e.Proxy != "")
 	m.scheme.Set(0)
-	if strings.HasPrefix(e.Proxy, "http://") {
+	if strings.HasPrefix(e.Proxy, "socks5://") {
 		m.scheme.Set(1)
 	}
 	m.locale.Set(e.Locale)
 	m.workdir.Set(e.Workdir)
+	m.update.Set(!e.HoldBrowser)
 	m.tested.Set(test{})
 	m.problem.Set("")
 	m.page.Set(pageEnv)
@@ -128,7 +132,7 @@ func (m *manager) enterProxy() {
 // draft is the form as an environment, if it can be saved.
 func (m *manager) draft() (store.Env, bool) {
 	out, err := m.proxySetting()
-	e := store.Env{ID: m.selected.Get(), Name: strings.TrimSpace(m.name.Get()), Type: kinds[m.kind.Get()], Proxy: out, Locale: m.locale.Get(), Workdir: m.workdir.Get()}
+	e := store.Env{ID: m.selected.Get(), Name: strings.TrimSpace(m.name.Get()), Type: kinds[m.kind.Get()], Proxy: out, Locale: m.locale.Get(), Workdir: m.workdir.Get(), HoldBrowser: !m.update.Get()}
 	// Claude Code needs a folder to work in.
 	return e, err == nil && e.Name != "" && (e.Type != store.Desktop || e.Workdir != "")
 }
@@ -172,6 +176,10 @@ func (m *manager) find(id string) row {
 }
 
 func (m *manager) start() {
+	// Its disk is being read.
+	if m.exporting.Peek() == m.selected.Peek() && m.selected.Peek() != "" {
+		return
+	}
 	if m.changed() {
 		m.save()
 	}
@@ -233,6 +241,10 @@ func (m *manager) pickWorkdir(path string) {
 	m.workdir.Set(path)
 }
 
+func gigabytes(bytes int64) string {
+	return fmt.Sprintf("%.1f GB", float64(bytes)/(1<<30))
+}
+
 // shortPath is path with the home folder written as ~.
 func shortPath(path string) string {
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, home+"/") {
@@ -262,6 +274,10 @@ func (m *manager) envPage() {
 
 // status says, beside the button, why an environment failed or is paused.
 func (m *manager) status() {
+	ui.Show(func() bool { id := m.exporting.Get(); return id != "" && id == m.selected.Get() }, func() {
+		ui.Spinner().Label(tr("正在导出"))
+		ui.Text(tr("正在导出")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	})
 	wrong := func() bool { r := m.current(); return r.Stage == engine.StageError || r.paused() }
 	ui.Show(wrong, func() {
 		text := func() string { return m.current().state() }
@@ -340,6 +356,7 @@ func (m *manager) stateButton() {
 				return s.Of(s.Background(faces[i].color.Alpha(0.18)), s.TextColor(faces[i].color))
 			}
 		}))
+	button.Disabled(func() bool { id := m.exporting.Get(); return id != "" && id == m.selected.Get() })
 	button.OnHover(pointed.Set)
 	button.OnClick(func() {
 		r := m.current()
@@ -462,17 +479,6 @@ func (m *manager) fields() {
 				}
 			})
 		})
-		ui.Show(func() bool { return exists() && m.current().Type == store.Desktop }, func() {
-			separator()
-			labelled(tr("版本"), func() {
-				ui.Text(func() string {
-					if v := m.current().Version; v != "" {
-						return v
-					}
-					return tr("首次启动时安装")
-				}).Style(s.TextColor(s.Palette.TextMuted))
-			})
-		})
 	})
 
 	card().Children(func() {
@@ -524,6 +530,43 @@ func (m *manager) fields() {
 			ui.Text(tr("格式不对"))
 		})
 	})
+	card().Children(func() {
+		labelled("Chrome", func() {
+			value(func() string {
+				switch r := m.current(); {
+				case !exists():
+					return ""
+				case r.Outdated:
+					return tr("下次启动时换成 Chrome")
+				case r.Chrome != "":
+					return r.Chrome
+				}
+				return tr("首次启动后显示")
+			})
+			ui.Spacer()
+			ui.Text(tr("自动更新")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Switch(m.update, "").Label(tr("自动更新"))
+		})
+		ui.Show(func() bool { return exists() && m.current().Type == store.Desktop }, func() {
+			separator()
+			labelled("Claude", func() {
+				value(func() string {
+					if v := m.current().Version; v != "" {
+						return v
+					}
+					return tr("首次启动时安装")
+				})
+			})
+		})
+		ui.Show(func() bool { return exists() && m.current().Size > 0 }, func() {
+			separator()
+			labelled(tr("磁盘占用"), func() {
+				value(func() string { return gigabytes(m.current().Size) })
+				iconButton("info.circle", tr("含与系统镜像共用的部分"), 12)
+			})
+		})
+	})
+
 	ui.Show(func() bool { return m.problem.Get() != "" }, func() {
 		ui.Text(m.problem).Style(s.FontSize(12), s.Padding(0, 16), s.TextColor(s.Palette.Danger))
 	})

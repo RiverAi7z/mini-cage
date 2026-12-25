@@ -24,10 +24,14 @@ func TestPercent(t *testing.T) {
 	write("step", "packages\n")
 	at(28, setupPercent(ctl))
 	write("apt-status", "dlstatus:1:50.0000:Retrieving file 1 of 2\n")
-	at(28+66*0.45/2, setupPercent(ctl))
+	at(28+52*0.45/2, setupPercent(ctl))
 	// A line half written does not count.
 	write("apt-status", "dlstatus:1:100:done\npmstatus:dpkg-exec:50.0:Running\npmstatus:x:9")
-	at(28+66*0.45+66*0.55/2, setupPercent(ctl))
+	at(28+52*0.45+52*0.55/2, setupPercent(ctl))
+	write("step", "browser")
+	write("apt-status", "dlstatus:1:100:done\n")
+	at(80+14*0.45, setupPercent(ctl))
+	write("apt-status", "pmstatus:x:50.0:Running\n")
 	write("step", "desktop")
 	at(60+35*0.45+35*0.55/2, bootPercent(ctl))
 }

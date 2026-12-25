@@ -25,7 +25,7 @@ import (
 const (
 	image = "debian-13-generic-arm64.tar.xz"
 	// baseVersion changes when guest/user-data does: the system is made anew.
-	baseVersion = "5"
+	baseVersion = "6"
 )
 
 // Stages of a running environment.
@@ -92,6 +92,11 @@ func Read(id string) Status {
 // DesktopVersion is the Claude Desktop the environment has installed, if any.
 func DesktopVersion(id string) string {
 	return word(filepath.Join(store.EnvDir(id), "ctl", "desktop-version"))
+}
+
+// BrowserVersion is the Chrome the environment last started with, if any.
+func BrowserVersion(id string) string {
+	return word(filepath.Join(store.EnvDir(id), "ctl", "browser-version"))
 }
 
 // Country is the exit country the environment last found, such as "US".
@@ -257,17 +262,35 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 		}
 		workdir = filepath.Base(env.Workdir)
 	}
-	os.WriteFile(filepath.Join(dir, "ctl", "workdir"), []byte(workdir), 0o644)
-	os.Remove(filepath.Join(dir, "ctl", "ready"))
-	for _, name := range []string{"stage", "step", "apt-status", "percent", "show", "front", "freezes"} {
-		os.Remove(filepath.Join(dir, "ctl", name))
+	ctl := filepath.Join(dir, "ctl")
+	os.WriteFile(filepath.Join(ctl, "workdir"), []byte(workdir), 0o644)
+	for _, name := range []string{"session.sh", "region.py", "windows.py"} {
+		raw, err := os.ReadFile(resource("guest", name))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(ctl, name), raw, 0o644); err != nil {
+			return err
+		}
 	}
+	finishUpgrade(dir)
+	// What the last run left would be read as this one's.
+	os.Remove(filepath.Join(ctl, "ready"))
+	os.Remove(filepath.Join(ctl, "unpack-failed"))
 	disk := filepath.Join(dir, "disk.raw")
+	outdated := Outdated(env.ID)
+	// The system the data was moved from has had a run to be missed.
+	if exists(filepath.Join(dir, systemFile)) {
+		os.Remove(filepath.Join(dir, "disk.old"))
+		os.Remove(filepath.Join(dir, "efi.old"))
+	}
+	settings := store.LoadSettings().Filled()
 	way := &progress{id: env.ID}
 	// Where booting begins on the way: installing the system, when it has to
 	// be done, takes most of it.
 	booting := 0.0
-	if _, err := os.Stat(disk); err != nil {
+	_, err := os.Stat(disk)
+	if fresh := err != nil; fresh || outdated {
 		way.set(StageBase, 0)
 		if !baseReady() {
 			booting = 85
@@ -280,6 +303,12 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 		if err := ensureBase(ctx, report); err != nil {
 			return fmt.Errorf("系统安装失败: %w", err)
 		}
+		if outdated {
+			way.set(StageBoot, booting+2)
+			if err := setAside(ctx, env, dir, settings, focus); err != nil {
+				return err
+			}
+		}
 		// An APFS clone: instant, and takes space only as it diverges.
 		for _, name := range []string{"efi.vars", "disk.raw"} {
 			from, to := filepath.Join(store.BaseDir(), name), filepath.Join(dir, name)
@@ -290,6 +319,16 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 				return err
 			}
 		}
+		// One that has data to receive is marked once it has it.
+		if !exists(filepath.Join(ctl, "home.tar")) {
+			if err := os.WriteFile(filepath.Join(dir, systemFile), []byte(baseVersion), 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	// The old system, run to pack its data, leaves its own marks.
+	for _, name := range []string{"stage", "step", "apt-status", "percent", "show", "front", "freezes"} {
+		os.Remove(filepath.Join(ctl, name))
 	}
 	boot := func(percent float64) { way.set(StageBoot, booting+(100-booting)*percent/100) }
 	boot(2)
@@ -303,7 +342,6 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 		return err
 	}
 	defer door.close()
-	settings := store.LoadSettings().Filled()
 	guard := newGuard(filepath.Join(dir, "hold"), door, newProbe(network.address).check)
 	guard.patience = time.Duration(settings.Patience) * time.Second
 	// No machine before its way out is known to work.
@@ -319,32 +357,36 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 	watched := make(chan struct{})
 	defer close(watched)
 	go guard.watch(watched, resume)
-	for _, name := range []string{"session.sh", "region.py", "windows.py"} {
-		raw, err := os.ReadFile(resource("guest", name))
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(dir, "ctl", name), raw, 0o644); err != nil {
-			return err
-		}
-	}
 	os.WriteFile(filepath.Join(dir, "ctl", "type"), []byte(env.Type), 0o644)
 	os.WriteFile(filepath.Join(dir, "ctl", "locale"), []byte(env.Locale), 0o644)
+	holdBrowser := filepath.Join(ctl, "hold-browser")
+	if env.HoldBrowser {
+		os.WriteFile(holdBrowser, []byte("1"), 0o644)
+	} else {
+		os.Remove(holdBrowser)
+	}
 	if os.Getenv("CAGE_DEBUG") != "" {
 		os.WriteFile(filepath.Join(dir, "ctl", "debug"), nil, 0o644)
 	} else {
 		os.Remove(filepath.Join(dir, "ctl", "debug"))
 	}
 	boot(8)
-	ctl := filepath.Join(dir, "ctl")
-	defer watch(func() {
+	stopWatching := watch(func() {
+		finishUpgrade(dir)
 		if _, err := os.Stat(filepath.Join(ctl, "ready")); err != nil {
 			boot(bootPercent(ctl))
 		}
-	})()
-	return runVM(ctx, guard.changed, focus, "--dir", dir, "--name", env.Name, "--relay", door.address(),
+	})
+	err = runVM(ctx, guard.changed, focus, "--dir", dir, "--name", env.Name, "--relay", door.address(),
 		"--share", env.SharedDir(), "--lang", store.Language(), "--appearance", settings.Appearance,
 		"--cpus", strconv.Itoa(settings.CPUs), "--memory", strconv.Itoa(settings.Memory))
+	stopWatching()
+	finishUpgrade(dir)
+	if exists(filepath.Join(ctl, "unpack-failed")) {
+		undoUpgrade(dir)
+		return errors.New("系统升级失败: 数据没有搬进新系统，已换回原来的系统")
+	}
+	return err
 }
 
 // runVM runs the virtual machine helper until the guest powers off, passing on

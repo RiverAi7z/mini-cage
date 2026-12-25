@@ -374,8 +374,16 @@ func (m *manager) settingsPage() {
 				})
 			})
 
-			ui.Row().Style(s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Text("Cage "+mygo.App.Version()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				ui.Show(func() bool { return m.newer.Get() != "" }, func() {
+					ghost(tr("下载")).Style(s.Padding(2, 8), s.Margin(0, 0, 0, 6)).OnClick(func() {
+						mygo.Shell.OpenExternal(engine.DownloadPage)
+					}).Children(func() {
+						ui.Text(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("下载") }).
+							Style(s.FontSize(11), s.TextColor(s.Palette.Accent))
+					})
+				})
 			})
 		})
 	})

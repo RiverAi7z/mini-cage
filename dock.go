@@ -3,12 +3,16 @@ package main
 import (
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 
 	"minicage/internal/engine"
 )
+
+// busy counts the backups being written and read, which quitting would cut off.
+var busy atomic.Int32
 
 // running lists the environments that have, or are getting, a window.
 func running() []row {

@@ -23,7 +23,11 @@ open build/darwin-arm64/Cage.app
 
 数据在 `~/Library/Application Support/Cage/`。代理密码保存在 `envs.json` 和 `proxies.json`（权限 0600，明文）。首次启动环境时下载并安装系统镜像，之后新环境直接克隆。
 
-系统镜像不含 Claude Desktop：桌面版环境首次启动时从 Anthropic 的 apt 源安装最新版，之后每次启动前检查更新。Chromium 在系统镜像里，不会自动更新。
+浏览器是 Google 官方的 Chrome（arm64），装在系统镜像里，从 Google 的 apt 源更新：默认每次启动时检查，可按环境关掉。系统镜像不含 Claude Desktop：桌面版环境首次启动时从 Anthropic 的 apt 源安装最新版，之后每次启动前检查更新。
+
+早先用 Debian Chromium 建的环境，下次启动时自动换到新系统（`internal/engine/upgrade.go`）：旧系统把用户目录打包，新系统解包，Chromium 的数据交给 Chrome。旧系统盘保留到再下一次启动。
+
+**备份**：停止的环境可以从 ⋯ 菜单导出成一个 `.cage` 文件（gzip 压缩的 tar：设置、虚拟机磁盘、私有共享文件夹），侧边栏可导入。文件里有登录状态和代理密码。导入的环境不带工作目录，需要重新选择。
 
 语言和时区默认跟随代理出口，语言可按环境单独指定。改了 `guest/user-data` 要同时提高 `engine.go` 里的 `baseVersion`。
 

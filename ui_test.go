@@ -64,14 +64,14 @@ func TestEnvironments(t *testing.T) {
 	tt.Frame()
 	click(t, tt, "创建")
 	envs, err := store.List()
-	if err != nil || len(envs) != 1 || envs[0].Proxy != "socks5://alice:secret@gate.example.net:7000" || envs[0].Type != store.Browser {
+	if err != nil || len(envs) != 1 || envs[0].Proxy != "http://alice:secret@gate.example.net:7000" || envs[0].Type != store.Browser {
 		t.Fatalf("saved %+v, %v", envs, err)
 	}
 	// Once entered, only the host and port show.
 	if _, ok := tt.Find("修改代理"); !ok {
 		t.Error("the saved proxy is still an open field")
 	}
-	for _, hidden := range []string{"alice", "secret", "socks5://alice:secret@gate.example.net:7000"} {
+	for _, hidden := range []string{"alice", "secret", "http://alice:secret@gate.example.net:7000"} {
 		if _, ok := tt.Find(hidden); ok {
 			t.Errorf("%q shows", hidden)
 		}
@@ -201,11 +201,11 @@ func TestProxyEntry(t *testing.T) {
 	if _, ok := tt.Find("修改代理"); !ok || !m.entered.Peek() {
 		t.Fatal("leaving the field did not put the proxy away")
 	}
-	click(t, tt, "HTTP")
+	click(t, tt, "SOCKS5")
 	m.name.Set("x")
 	tt.Frame()
 	click(t, tt, "创建")
-	if envs, _ := store.List(); len(envs) != 1 || envs[0].Proxy != "http://alice:secret@gate.example.net:7000" {
+	if envs, _ := store.List(); len(envs) != 1 || envs[0].Proxy != "socks5://alice:secret@gate.example.net:7000" {
 		t.Fatalf("saved %+v", envs)
 	}
 	click(t, tt, "修改代理")
@@ -488,7 +488,7 @@ func TestSidebarMenu(t *testing.T) {
 	launched := 0
 	m.launch = func(string) error { launched++; return nil }
 	tt.Frame()
-	menu := []string{"打开共享文件夹", "-", "停止", "删除"}
+	menu := []string{"打开共享文件夹", "导出…", "-", "停止", "删除"}
 	shows := func(how string) {
 		t.Helper()
 		if got := tt.Menu(); !slices.Equal(got, menu) {
@@ -571,4 +571,65 @@ func TestOutlivesTheWindow(t *testing.T) {
 	if _, ok := next.Find("文件太大"); !ok {
 		t.Error("the open window does not show what came of it")
 	}
+}
+
+// Updating the browser is on unless switched off.
+func TestAutoUpdate(t *testing.T) {
+	m, tt := start(t, "zh")
+	m.name.Set("工作")
+	tt.Frame()
+	click(t, tt, "创建")
+	if envs, _ := store.List(); envs[0].HoldBrowser {
+		t.Fatal("a new environment is held back")
+	}
+	click(t, tt, "自动更新")
+	click(t, tt, "保存")
+	if envs, _ := store.List(); !envs[0].HoldBrowser {
+		t.Fatal("switching it off was not saved")
+	}
+	m.open(m.rows.Peek()[0].Env)
+	if m.update.Peek() {
+		t.Error("shown as on")
+	}
+}
+
+// An environment is written to a file and comes back from it as another.
+func TestBackupAndBack(t *testing.T) {
+	m, tt := start(t, "zh")
+	e, err := store.Save(store.Env{Name: "工作"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := store.EnvDir(e.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"disk.raw", "efi.vars", "system"} {
+		os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600)
+	}
+	m.refresh()
+	m.open(e)
+	tt.Frame()
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for range 500 {
+			tt.Frame()
+			if done() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(what)
+	}
+	to, said := filepath.Join(t.TempDir(), "a.cage"), ""
+	m.exportTo(e.ID, to, func(path string) { said = path })
+	wait("not exported: "+m.problem.Peek(), func() bool { return said == to && m.exporting.Peek() == "" })
+	m.importFrom(to)
+	wait("not imported: "+m.problem.Peek(), func() bool { return len(m.rows.Peek()) == 2 && !m.importing.Peek() })
+	if m.name.Peek() != "工作 2" {
+		t.Errorf("on show: %q", m.name.Peek())
+	}
+	shot(t, tt, "imported")
+	m.importFrom(filepath.Join(dir, "efi.vars"))
+	wait("a wrong file went unsaid", func() bool { return m.problem.Peek() == "不是 Cage 的备份文件" })
 }
