@@ -532,17 +532,8 @@ func (m *manager) fields() {
 	})
 	card().Children(func() {
 		labelled("Chrome", func() {
-			value(func() string {
-				switch r := m.current(); {
-				case !exists():
-					return ""
-				case r.Outdated:
-					return tr("下次启动时换成 Chrome")
-				case r.Chrome != "":
-					return r.Chrome
-				}
-				return tr("首次启动后显示")
-			})
+			// Nothing until it has started once: there is no version to tell.
+			value(func() string { return m.current().Chrome })
 			ui.Spacer()
 			ui.Text(tr("自动更新")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			ui.Switch(m.update, "").Label(tr("自动更新"))

@@ -21,11 +21,10 @@ import (
 type row struct {
 	store.Env
 	engine.Status
-	Country  string
-	Version  string // of Claude Desktop
-	Chrome   string // the version the environment last started with
-	Outdated bool   // its system is yet to be replaced
-	Size     int64  // on disk
+	Country string
+	Version string // of Claude Desktop
+	Chrome  string // the version the environment last started with
+	Size    int64  // on disk
 }
 
 func load() []row {
@@ -33,7 +32,7 @@ func load() []row {
 	rows := make([]row, len(envs))
 	for i, e := range envs {
 		rows[i] = row{Env: e, Status: engine.Read(e.ID), Country: engine.Country(e.ID),
-			Chrome: engine.BrowserVersion(e.ID), Outdated: engine.Outdated(e.ID), Size: size(e.ID)}
+			Chrome: engine.BrowserVersion(e.ID), Size: size(e.ID)}
 		if e.Type == store.Desktop {
 			rows[i].Version = engine.DesktopVersion(e.ID)
 		}
