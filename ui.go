@@ -129,10 +129,11 @@ type manager struct {
 	install  func(ctx context.Context, report func(int)) error
 	relaunch func()
 	// What the menu's look for a newer version goes through; asking is one
-	// under way.
+	// under way, notice what it has to say while noticing.
+	notice      *ui.Signal[notice]
+	noticing    *ui.Signal[bool]
 	latest      func(ctx context.Context) (string, error)
 	replaceable func() bool
-	ask         func(message, detail string, buttons ...string) int
 	asking      bool
 	// relabel puts the menu bar into the interface's language.
 	relabel func()
@@ -176,7 +177,8 @@ func newManager() *manager {
 		relaunch:      func() { mygo.App.Relaunch() },
 		latest:        engine.Latest,
 		replaceable:   func() bool { return mygo.Updater.Enabled() },
-		ask:           ask,
+		noticing:      ui.NewSignal(false),
+		notice:        ui.NewSignalFunc(notice{}, func(a, b notice) bool { return false }),
 		relabel:       func() {},
 		form:          newForm(),
 		pool:          newPoolPage(),
@@ -390,6 +392,7 @@ func (m *manager) view() {
 	}, func() string { m.language.Get(); return tr("用着它们的环境保留自己的设置。") },
 		ui.AlertButton{Label: tr("取消")},
 		ui.AlertButton{Label: tr("删除"), Destructive: true, OnClick: m.purge})
+	m.noticeDialog()
 	ui.AlertDialog(m.deleting, m.question, func() string { m.language.Get(); return tr("登录数据会一起删除。") },
 		ui.AlertButton{Label: tr("取消")},
 		ui.AlertButton{Label: tr("删除"), Destructive: true, OnClick: m.delete})

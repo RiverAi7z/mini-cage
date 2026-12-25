@@ -81,53 +81,29 @@ func (m *manager) askForUpdate(current string) {
 		latest, err := m.latest(ctx)
 		replaces := m.replaceable()
 		m.post(func() {
-			versions := fmt.Sprintf(tr("最新版本 %s，当前版本 %s。"), latest, current)
-			message, detail, buttons := tr("已是最新版本"), versions, []string{tr("好")}
-			var accept func()
+			m.asking = false
+			n := notice{Title: tr("已是最新版本"), Detail: fmt.Sprintf(tr("最新版本 %s，当前版本 %s。"), latest, current)}
 			switch {
 			case err != nil:
-				message, detail = tr("无法检查更新"), ""
+				n = notice{Title: tr("无法检查更新")}
 			case engine.After(latest, current):
 				m.replaces.Set(replaces)
 				m.newer.Set(latest)
-				message = tr("发现新版本")
-				action := tr("更新")
+				n.Title, n.Action = tr("发现新版本"), tr("更新")
 				// What goes wrong is said here too: the version line may
 				// be scrolled out of sight.
-				ok := tr("好")
-				accept = func() {
+				n.Do = func() {
 					m.page.Set(pageSettings)
-					m.selfUpdate(func(problem string) { go m.ask(problem, "", ok) })
+					m.selfUpdate(func(problem string) { m.tell(notice{Title: problem}) })
 				}
 				if !replaces {
-					action = tr("下载")
-					accept = func() { mygo.Shell.OpenExternal(engine.DownloadPage) }
+					n.Action = tr("下载")
+					n.Do = func() { mygo.Shell.OpenExternal(engine.DownloadPage) }
 				}
-				buttons = []string{action, tr("稍后")}
 			}
-			go func() {
-				chosen := m.ask(message, detail, buttons...)
-				m.post(func() {
-					m.asking = false
-					if chosen == 0 && accept != nil {
-						accept()
-					}
-				})
-			}()
+			m.tell(n)
 		})
 	}()
-}
-
-// ask shows a dialog and tells which of its buttons was chosen. The last one
-// is what Escape chooses. It stands by itself: hung from a window, macOS
-// leaves the app's icon out.
-func ask(message, detail string, buttons ...string) int {
-	chosen, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Message: message, Detail: detail, Buttons: buttons, CancelButton: len(buttons) - 1})
-	if err != nil {
-		return -1
-	}
-	return chosen.Button
 }
 
 // selfUpdate installs the newer Cage and starts it. Environments have to be

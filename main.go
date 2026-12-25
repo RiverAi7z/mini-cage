@@ -52,9 +52,8 @@ func main() {
 		// The system's own items follow the same setting; "" is the Mac's.
 		mygo.App.SetLocale(map[string]string{"zh": "zh-Hans", "en": "en"}[store.LoadSettings().Language])
 		mygo.App.SetMenu(mygo.NewMenu(appMenu(func() {
-			if manager.window.IsDestroyed() {
-				open()
-			}
+			// The answer is shown in the window: bring it up.
+			show(manager.page.Peek())
 			manager.askForUpdate(mygo.App.Version())
 		}, func() { show(pageSettings) })))
 	}

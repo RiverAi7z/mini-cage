@@ -738,64 +738,53 @@ func TestCheckFromMenu(t *testing.T) {
 	m, tt := start(t, "zh")
 	found := "0.3.0"
 	var fail error
-	answer := 1
-	asked := make(chan string, 4)
 	m.latest = func(context.Context) (string, error) { return found, fail }
 	m.replaceable = func() bool { return true }
-	var said string
-	m.ask = func(message, detail string, buttons ...string) int {
-		said = detail
-		asked <- message + " / " + strings.Join(buttons, " ")
-		return answer
-	}
 	installed := make(chan string, 1)
 	m.install = func(context.Context, func(int)) error { installed <- "installed"; return errors.New("no") }
-	check := func(want string) {
+	// said waits for the dialog to say this.
+	said := func(title string) {
 		t.Helper()
 		for range 500 {
 			tt.Frame()
-			if !m.asking {
-				break
+			if _, ok := tt.Find(title); ok && m.noticing.Peek() {
+				return
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		m.askForUpdate("0.3.0")
-		for range 500 {
-			tt.Frame()
-			select {
-			case got := <-asked:
-				if got != want {
-					t.Errorf("asked %q, want %q", got, want)
-				}
-				return
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-		t.Fatalf("never asked %q", want)
+		t.Fatalf("never said %q", title)
 	}
-	check("已是最新版本 / 好")
-	if said != "最新版本 0.3.0，当前版本 0.3.0。" {
-		t.Errorf("said %q", said)
+
+	m.askForUpdate("0.3.0")
+	said("已是最新版本")
+	if _, ok := tt.Find("最新版本 0.3.0，当前版本 0.3.0。"); !ok {
+		t.Error("the versions are not said")
 	}
+	shot(t, tt, "up-to-date")
+	click(t, tt, "好")
+
 	fail = errors.New("offline")
-	check("无法检查更新 / 好")
+	m.askForUpdate("0.3.0")
+	said("无法检查更新")
+	click(t, tt, "好")
+
 	fail, found = nil, "9.0.0"
-	check("发现新版本 / 更新 稍后") // later
-	// Accepted: it installs, and says so when that fails.
-	answer = 0
-	check("发现新版本 / 更新 稍后")
-	for range 500 {
-		tt.Frame()
-		select {
-		case got := <-asked:
-			if got != "更新失败 / 好" || len(installed) != 1 || m.page.Peek() != pageSettings {
-				t.Errorf("after accepting: %q, installs %d, page %d", got, len(installed), m.page.Peek())
-			}
-			return
-		case <-time.After(10 * time.Millisecond):
-		}
+	m.askForUpdate("0.3.0")
+	said("发现新版本")
+	shot(t, tt, "new-version")
+	click(t, tt, "稍后")
+	if m.noticing.Peek() || len(installed) != 0 {
+		t.Fatal("putting it off did not")
 	}
-	t.Fatal("the failure went unsaid")
+
+	// Accepted: it installs, and says so when that fails.
+	m.askForUpdate("0.3.0")
+	said("发现新版本")
+	click(t, tt, "更新")
+	said("更新失败")
+	if len(installed) != 1 || m.page.Peek() != pageSettings {
+		t.Errorf("installs %d, page %d", len(installed), m.page.Peek())
+	}
 }
 
 // The application menu keeps the two items under Cage's own name.
