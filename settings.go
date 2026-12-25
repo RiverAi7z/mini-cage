@@ -33,6 +33,7 @@ func (m *manager) setLanguage(chosen string) {
 	now := store.Language()
 	english = now == "en"
 	m.language.Set(now)
+	m.relabel()
 }
 
 // core is what the settings page shows about mihomo.
@@ -92,20 +93,49 @@ func (m *manager) replaceMihomo() {
 	})
 }
 
-func (m *manager) listReleases() {
-	m.releases.Set(releases{Loading: true})
+// freshFor is how long a fetched list of versions is good without asking again.
+const freshFor = 24 * time.Hour
+
+// showReleases shows the versions kept from last time, and asks GitHub only
+// when there are none, or they have grown old.
+func (m *manager) showReleases() {
+	list, at := engine.SavedReleases()
+	if len(list) == 0 {
+		m.listReleases(false)
+		return
+	}
+	m.releases.Set(releases{List: list})
+	if time.Since(at) > freshFor {
+		m.listReleases(true)
+	}
+}
+
+// listReleases asks GitHub, leaving what is on show until it has answered. A
+// quiet one that fails says nothing: what is on show still serves.
+func (m *manager) listReleases(quiet bool) {
+	was := m.releases.Peek().List
+	m.releases.Set(releases{Loading: true, List: was})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		list, err := m.fetchReleases(ctx)
 		found := releases{List: list}
-		if errors.Is(err, engine.ErrUnreachable) {
-			// What went wrong underneath is of no use here.
-			found.Problem = tr(engine.ErrUnreachable.Error())
-		} else if err != nil {
-			found.Problem = trMessage(err.Error())
-		} else if len(list) == 0 {
+		switch {
+		case err != nil:
+			found.List = was
+			if errors.Is(err, engine.ErrUnreachable) {
+				// What went wrong underneath is of no use here.
+				found.Problem = tr(engine.ErrUnreachable.Error())
+			} else {
+				found.Problem = trMessage(err.Error())
+			}
+			if quiet {
+				found.Problem = ""
+			}
+		case len(list) == 0:
 			found.Problem = tr("没有可用的版本")
+		default:
+			engine.SaveReleases(list)
 		}
 		m.post(func() { m.releases.Set(found) })
 	}()
@@ -119,7 +149,7 @@ func (m *manager) versions(anchor ui.Element) {
 		note := func(text func() string, color s.Color) {
 			ui.Text(text).Style(s.Padding(8), s.FontSize(12), s.TextColor(color))
 		}
-		ui.Show(func() bool { return m.releases.Get().Loading }, func() {
+		ui.Show(func() bool { r := m.releases.Get(); return r.Loading && len(r.List) == 0 }, func() {
 			ui.Row().Style(s.Padding(8), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Spinner().Label(tr("正在获取版本"))
 				ui.Text(tr("正在获取版本")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -129,7 +159,7 @@ func (m *manager) versions(anchor ui.Element) {
 			note(func() string { return m.releases.Get().Problem }, s.Palette.Danger)
 			note(func() string { return tr("检查系统代理后重试，或手动下载后选择文件") }, s.Palette.TextMuted)
 			ui.Row().Style(s.Padding(0, 8), s.Gap(8)).Children(func() {
-				linkButton(tr("重试")).Style(s.Margin(0)).OnClick(m.listReleases)
+				linkButton(tr("重试")).Style(s.Margin(0)).OnClick(func() { m.listReleases(false) })
 				linkButton(tr("打开下载页")).Style(s.Margin(0)).OnClick(func() { mygo.Shell.OpenExternal(releasesPage) })
 			})
 		})
@@ -148,6 +178,14 @@ func (m *manager) versions(anchor ui.Element) {
 		ui.Row().Style(s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
 			linkButton(tr("选择文件")).Style(s.Margin(0)).OnClick(func() { m.listing.Set(false); m.replaceMihomo() })
 			ui.Spacer()
+			// The list on show may be a day old: ask again.
+			ui.Show(func() bool { return len(m.releases.Get().List) > 0 }, func() {
+				ui.Show(func() bool { return m.releases.Get().Loading }, func() {
+					ui.Spinner().Label(tr("正在获取版本"))
+				}, func() {
+					iconButton("arrow.clockwise", tr("刷新"), 11).OnClick(func() { m.listReleases(false) })
+				})
+			})
 			ui.Show(func() bool { return m.core.Get().Own }, func() {
 				linkButton(tr("恢复内置")).Style(s.Margin(0)).OnClick(func() {
 					m.listing.Set(false)
@@ -312,7 +350,7 @@ func (m *manager) settingsPage() {
 					change.Disabled(func() bool { return m.core.Get().Busy }).OnClick(func() {
 						m.listing.Set(!m.listing.Peek())
 						if m.listing.Peek() {
-							m.listReleases()
+							m.showReleases()
 						}
 					})
 					m.versions(change)
@@ -345,9 +383,9 @@ func (m *manager) settingsPage() {
 					value(func() string {
 						switch at := image.Get(); {
 						case at.IsZero():
-							return tr("下次新建环境时安装")
+							return tr("未安装")
 						case !current:
-							return tr("需要更新，下次新建环境时安装")
+							return tr("需要更新")
 						default:
 							return tr("安装于") + " " + at.Format("2006-01-02")
 						}
@@ -399,7 +437,7 @@ func (m *manager) newerCage() {
 		note(func() string { return fmt.Sprintf("%s %d%%", tr("下载中"), m.updating.Get().Percent) }, s.Palette.TextMuted)
 	}, func() {
 		ui.Show(func() bool { return m.replaces.Get() }, func() {
-			link(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("更新") }, m.selfUpdate)
+			link(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("更新") }, func() { m.selfUpdate(nil) })
 		}, func() {
 			link(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("下载") }, download)
 		})

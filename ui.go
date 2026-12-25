@@ -128,6 +128,14 @@ type manager struct {
 	// starts it.
 	install  func(ctx context.Context, report func(int)) error
 	relaunch func()
+	// What the menu's look for a newer version goes through; asking is one
+	// under way.
+	latest      func(ctx context.Context) (string, error)
+	replaceable func() bool
+	ask         func(parent *mygo.Window, message, detail string, buttons ...string) int
+	asking      bool
+	// relabel puts the menu bar into the interface's language.
+	relabel func()
 	// pointed is the environment whose line the pointer is on.
 	pointed *ui.Signal[string]
 
@@ -166,6 +174,10 @@ func newManager() *manager {
 		updating:      ui.NewSignal(updating{}),
 		install:       install,
 		relaunch:      func() { mygo.App.Relaunch() },
+		latest:        engine.Latest,
+		replaceable:   func() bool { return mygo.Updater.Enabled() },
+		ask:           ask,
+		relabel:       func() {},
 		form:          newForm(),
 		pool:          newPoolPage(),
 
@@ -476,9 +488,15 @@ func (m *manager) sidebar() {
 				ui.Row().Style(s.Width(18), s.Justify(s.Center)).Children(func() { tinted(nav.icon, 13, s.Palette.TextMuted) })
 				ui.Text(label)
 				if nav.page == pageSettings {
-					ui.Show(func() bool { return m.newer.Get() != "" }, func() {
+					ui.Show(func() bool { return m.updating.Get().Busy }, func() {
 						ui.Spacer()
-						ui.Box().Label(tr("新版本")).Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(s.Palette.Accent))
+						ui.Text(func() string { return fmt.Sprintf("%s %d%%", tr("下载中"), m.updating.Get().Percent) }).
+							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					}, func() {
+						ui.Show(func() bool { return m.newer.Get() != "" }, func() {
+							ui.Spacer()
+							ui.Box().Label(tr("新版本")).Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(s.Palette.Accent))
+						})
 					})
 				}
 			})

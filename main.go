@@ -7,6 +7,8 @@ import (
 	"os"
 
 	"github.com/egoist/mygo"
+	// The system's own menu items and buttons in Chinese.
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
 	"minicage/internal/engine"
@@ -21,6 +23,7 @@ func main() {
 		}
 		return
 	}
+	mygo.App.SetLanguages("en", "zh-Hans")
 	manager := newManager()
 	open := func() {
 		manager.window = mygo.NewWindow(mygo.WindowOptions{
@@ -36,9 +39,29 @@ func main() {
 			Content:         ui.View(manager.view),
 		})
 	}
+	// show brings the manager up at a page, for the menu.
+	show := func(page int) {
+		if manager.window.IsDestroyed() {
+			open()
+		} else {
+			manager.window.Show()
+		}
+		manager.page.Set(page)
+	}
+	manager.relabel = func() {
+		// The system's own items follow the same setting; "" is the Mac's.
+		mygo.App.SetLocale(map[string]string{"zh": "zh-Hans", "en": "en"}[store.LoadSettings().Language])
+		mygo.App.SetMenu(mygo.NewMenu(appMenu(func() {
+			if manager.window.IsDestroyed() {
+				open()
+			}
+			manager.askForUpdate(mygo.App.Version())
+		}, func() { show(pageSettings) })))
+	}
 	mygo.App.WhenReady(func() {
 		manager.appear(store.LoadSettings().Appearance)
 		open()
+		manager.relabel()
 		manager.watchUpdates(mygo.App.Version())
 		go watchDock()
 	})

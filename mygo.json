@@ -1,7 +1,7 @@
 {
   "name": "Cage",
   "identifier": "local.minicage.cage",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "out": "build",
   "resources": ["guest"],
   "updates": {

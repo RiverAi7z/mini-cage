@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo"
 	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -459,6 +461,46 @@ func TestSources(t *testing.T) {
 	m.listing.Set(false)
 	tt.Frame()
 
+	// Opened again, the list kept is shown and nothing is asked.
+	asked := 0
+	m.fetchReleases = func(context.Context) ([]engine.Release, error) {
+		asked++
+		return nil, engine.ErrUnreachable
+	}
+	click(t, tt, "更换")
+	settle("v1.20.0")
+	if asked != 0 {
+		t.Errorf("asked %d times with a list just fetched", asked)
+	}
+	// Asked for again and not to be had, the list stays, with why.
+	click(t, tt, "刷新")
+	settle("连不上下载源")
+	if _, ok := tt.Find("v1.20.0"); !ok || asked != 1 {
+		t.Errorf("asked %d times, list kept: %v", asked, ok)
+	}
+	m.listing.Set(false)
+	tt.Frame()
+
+	// A day old, the list still shows at once and is asked for quietly.
+	old := []byte(`{"At":"2026-01-01T00:00:00Z","List":[{"Version":"v1.18.0"}]}`)
+	if err := os.WriteFile(filepath.Join(store.Root(), "releases.json"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	click(t, tt, "更换")
+	settle("v1.18.0")
+	for range 100 {
+		tt.Frame()
+		if asked == 2 && !m.releases.Peek().Loading {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := tt.Find("连不上下载源"); ok || asked != 2 {
+		t.Errorf("asked %d times, complained: %v", asked, ok)
+	}
+	m.listing.Set(false)
+	tt.Frame()
+
 	click(t, tt, "下载源")
 	tt.Frame()
 	if err := tt.ChooseMenuItem("自定义"); err != nil {
@@ -660,7 +702,7 @@ func TestSelfUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(store.EnvDir(e.ID), "status.json"), []byte(`{"stage":"running"}`), 0o600)
-	m.selfUpdate()
+	m.selfUpdate(nil)
 	if got := m.updating.Peek(); got.Busy || got.Problem != "请先停止所有环境" {
 		t.Fatalf("with one running: %+v", got)
 	}
@@ -678,16 +720,95 @@ func TestSelfUpdate(t *testing.T) {
 		t.Fatal(what)
 	}
 	fail = errors.New("offline")
-	m.selfUpdate()
+	m.selfUpdate(nil)
 	wait("the failure went unsaid", func() bool { return m.updating.Peek().Problem == "更新失败" })
 	shot(t, tt, "update-failed")
 
 	fail = nil
 	wait("still counted as busy", func() bool { return busy.Load() == 0 })
-	m.selfUpdate()
+	m.selfUpdate(nil)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("not relaunched")
+	}
+}
+
+// The menu looks for a newer version and answers whatever it finds.
+func TestCheckFromMenu(t *testing.T) {
+	m, tt := start(t, "zh")
+	found := "0.3.0"
+	var fail error
+	answer := 1
+	asked := make(chan string, 4)
+	m.latest = func(context.Context) (string, error) { return found, fail }
+	m.replaceable = func() bool { return true }
+	var said string
+	m.ask = func(_ *mygo.Window, message, detail string, buttons ...string) int {
+		said = detail
+		asked <- message + " / " + strings.Join(buttons, " ")
+		return answer
+	}
+	installed := make(chan string, 1)
+	m.install = func(context.Context, func(int)) error { installed <- "installed"; return errors.New("no") }
+	check := func(want string) {
+		t.Helper()
+		for range 500 {
+			tt.Frame()
+			if !m.asking {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		m.askForUpdate("0.3.0")
+		for range 500 {
+			tt.Frame()
+			select {
+			case got := <-asked:
+				if got != want {
+					t.Errorf("asked %q, want %q", got, want)
+				}
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		t.Fatalf("never asked %q", want)
+	}
+	check("已是最新版本 / 好")
+	if said != "最新版本 0.3.0，当前版本 0.3.0。" {
+		t.Errorf("said %q", said)
+	}
+	fail = errors.New("offline")
+	check("无法检查更新 / 好")
+	fail, found = nil, "9.0.0"
+	check("发现新版本 / 更新 稍后") // later
+	// Accepted: it installs, and says so when that fails.
+	answer = 0
+	check("发现新版本 / 更新 稍后")
+	for range 500 {
+		tt.Frame()
+		select {
+		case got := <-asked:
+			if got != "更新失败 / 好" || len(installed) != 1 || m.page.Peek() != pageSettings {
+				t.Errorf("after accepting: %q, installs %d, page %d", got, len(installed), m.page.Peek())
+			}
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	t.Fatal("the failure went unsaid")
+}
+
+// The application menu keeps the two items under Cage's own name.
+func TestAppMenu(t *testing.T) {
+	var chosen []string
+	menu := appMenu(func() { chosen = append(chosen, "check") }, func() { chosen = append(chosen, "settings") })
+	for _, item := range menu[0].Submenu {
+		if item.Click != nil {
+			item.Click(item, nil)
+		}
+	}
+	if strings.Join(chosen, " ") != "check settings" {
+		t.Errorf("chose %q", chosen)
 	}
 }

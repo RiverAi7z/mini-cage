@@ -42,6 +42,6 @@ open build/darwin-arm64/Cage.app
 ./release.sh   # DMG、签名的更新包和清单，都在 build/darwin-arm64
 ```
 
-版本号在 `mygo.json`。发布时打标签 `v<版本号>`，把 `.dmg`、`.tar.gz` 和 `update-darwin-arm64.json` 一起传到 GitHub Release，并设为 latest：已安装的应用读这个清单，在设置页点“更新”即可换成新版（环境要先停止）。更新包用本机 `~/Library/Application Support/mygo/update-keys/cage/mygo-update.key` 签名，公钥在 `mygo.json` 里。私钥丢了，已安装的应用就收不到更新，请另行备份。
+版本号在 `mygo.json`。发布时打标签 `v<版本号>`，把 `.dmg`、`.tar.gz` 和 `update-darwin-arm64.json` 一起传到 GitHub Release，并设为 latest：已安装的应用读这个清单，在菜单栏 Cage → Check for Updates… 或设置页点“更新”即可换成新版（环境要先停止）。更新包用本机 `~/Library/Application Support/mygo/update-keys/cage/mygo-update.key` 签名，公钥在 `mygo.json` 里。私钥丢了，已安装的应用就收不到更新，请另行备份。
 
 `vm-browser/`、`webkit-test/` 是早期样机。
