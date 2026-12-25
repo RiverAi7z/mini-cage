@@ -75,7 +75,6 @@ func (m *manager) askForUpdate(current string) {
 		return
 	}
 	m.asking = true
-	parent := m.window
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -98,7 +97,7 @@ func (m *manager) askForUpdate(current string) {
 				ok := tr("好")
 				accept = func() {
 					m.page.Set(pageSettings)
-					m.selfUpdate(func(problem string) { go m.ask(parent, problem, "", ok) })
+					m.selfUpdate(func(problem string) { go m.ask(problem, "", ok) })
 				}
 				if !replaces {
 					action = tr("下载")
@@ -107,7 +106,7 @@ func (m *manager) askForUpdate(current string) {
 				buttons = []string{action, tr("稍后")}
 			}
 			go func() {
-				chosen := m.ask(parent, message, detail, buttons...)
+				chosen := m.ask(message, detail, buttons...)
 				m.post(func() {
 					m.asking = false
 					if chosen == 0 && accept != nil {
@@ -120,9 +119,10 @@ func (m *manager) askForUpdate(current string) {
 }
 
 // ask shows a dialog and tells which of its buttons was chosen. The last one
-// is what Escape chooses.
-func ask(parent *mygo.Window, message, detail string, buttons ...string) int {
-	chosen, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: parent,
+// is what Escape chooses. It stands by itself: hung from a window, macOS
+// leaves the app's icon out.
+func ask(message, detail string, buttons ...string) int {
+	chosen, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Message: message, Detail: detail, Buttons: buttons, CancelButton: len(buttons) - 1})
 	if err != nil {
 		return -1

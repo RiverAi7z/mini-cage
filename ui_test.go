@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/egoist/mygo"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -744,7 +743,7 @@ func TestCheckFromMenu(t *testing.T) {
 	m.latest = func(context.Context) (string, error) { return found, fail }
 	m.replaceable = func() bool { return true }
 	var said string
-	m.ask = func(_ *mygo.Window, message, detail string, buttons ...string) int {
+	m.ask = func(message, detail string, buttons ...string) int {
 		said = detail
 		asked <- message + " / " + strings.Join(buttons, " ")
 		return answer

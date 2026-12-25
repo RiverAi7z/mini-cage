@@ -132,7 +132,7 @@ type manager struct {
 	// under way.
 	latest      func(ctx context.Context) (string, error)
 	replaceable func() bool
-	ask         func(parent *mygo.Window, message, detail string, buttons ...string) int
+	ask         func(message, detail string, buttons ...string) int
 	asking      bool
 	// relabel puts the menu bar into the interface's language.
 	relabel func()
