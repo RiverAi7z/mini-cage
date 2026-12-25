@@ -119,8 +119,15 @@ type manager struct {
 	// exporting is the environment a backup is being written of.
 	exporting *ui.Signal[string]
 	importing *ui.Signal[bool]
-	// newer is the version of a newer Cage there is, or "".
-	newer *ui.Signal[string]
+	// newer is the version of a newer Cage there is, or "". replaces: this
+	// build can install it itself.
+	newer    *ui.Signal[string]
+	replaces *ui.Signal[bool]
+	updating *ui.Signal[updating]
+	// install puts the newest release in this app's place, and relaunch
+	// starts it.
+	install  func(ctx context.Context, report func(int)) error
+	relaunch func()
 	// pointed is the environment whose line the pointer is on.
 	pointed *ui.Signal[string]
 
@@ -155,6 +162,10 @@ func newManager() *manager {
 		exporting:     ui.NewSignal(""),
 		importing:     ui.NewSignal(false),
 		newer:         ui.NewSignal(""),
+		replaces:      ui.NewSignal(false),
+		updating:      ui.NewSignal(updating{}),
+		install:       install,
+		relaunch:      func() { mygo.App.Relaunch() },
 		form:          newForm(),
 		pool:          newPoolPage(),
 

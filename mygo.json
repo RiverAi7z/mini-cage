@@ -1,9 +1,13 @@
 {
   "name": "Cage",
   "identifier": "local.minicage.cage",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "out": "build",
   "resources": ["guest"],
+  "updates": {
+    "publicKey": "VZkinW+DVNlq0BvSYL4OZC22DcpNk3/5eGZDN1U3oS4=",
+    "github": "RiverAi7z/mini-cage"
+  },
   "macos": {
     "minimumSystemVersion": "14.0"
   }

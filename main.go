@@ -39,7 +39,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		manager.appear(store.LoadSettings().Appearance)
 		open()
-		manager.checkUpdate(mygo.App.Version())
+		manager.watchUpdates(mygo.App.Version())
 		go watchDock()
 	})
 	// Environment windows have no Dock icon of their own: Cage's stays while

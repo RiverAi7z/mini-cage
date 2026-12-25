@@ -176,6 +176,10 @@ func (m *manager) find(id string) row {
 }
 
 func (m *manager) start() {
+	// The app is about to be replaced, and its files with it.
+	if m.updating.Peek().Busy {
+		return
+	}
 	// Its disk is being read.
 	if m.exporting.Peek() == m.selected.Peek() && m.selected.Peek() != "" {
 		return

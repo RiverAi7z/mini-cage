@@ -376,15 +376,37 @@ func (m *manager) settingsPage() {
 
 			ui.Row().Style(s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Text("Cage "+mygo.App.Version()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.Show(func() bool { return m.newer.Get() != "" }, func() {
-					ghost(tr("下载")).Style(s.Padding(2, 8), s.Margin(0, 0, 0, 6)).OnClick(func() {
-						mygo.Shell.OpenExternal(engine.DownloadPage)
-					}).Children(func() {
-						ui.Text(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("下载") }).
-							Style(s.FontSize(11), s.TextColor(s.Palette.Accent))
-					})
-				})
+				ui.Show(func() bool { return m.newer.Get() != "" }, m.newerCage)
 			})
 		})
+	})
+}
+
+// newerCage is beside the version when there is a newer one: the way to it,
+// and how that is going.
+func (m *manager) newerCage() {
+	note := func(text func() string, color s.Color) {
+		ui.Text(text).Style(s.FontSize(11), s.Margin(0, 0, 0, 8), s.TextColor(color))
+	}
+	link := func(label func() string, click func()) {
+		ui.ButtonBase().Label(label).Style(s.Padding(2, 8), s.Radius(8), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			OnClick(click).Children(func() {
+			ui.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.Accent))
+		})
+	}
+	download := func() { mygo.Shell.OpenExternal(engine.DownloadPage) }
+	ui.Show(func() bool { return m.updating.Get().Busy }, func() {
+		note(func() string { return fmt.Sprintf("%s %d%%", tr("下载中"), m.updating.Get().Percent) }, s.Palette.TextMuted)
+	}, func() {
+		ui.Show(func() bool { return m.replaces.Get() }, func() {
+			link(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("更新") }, m.selfUpdate)
+		}, func() {
+			link(func() string { return tr("新版本") + " " + m.newer.Get() + " · " + tr("下载") }, download)
+		})
+	})
+	ui.Show(func() bool { return m.updating.Get().Problem != "" }, func() {
+		note(func() string { return m.updating.Get().Problem }, s.Palette.Danger)
+		// By hand, when it could not be done here.
+		link(func() string { return tr("下载") }, download)
 	})
 }

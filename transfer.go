@@ -1,13 +1,10 @@
 package main
 
 import (
-	"context"
 	"sync"
-	"time"
 
 	"github.com/egoist/mygo"
 
-	"minicage/internal/engine"
 	"minicage/internal/store"
 )
 
@@ -90,17 +87,5 @@ func (m *manager) importFrom(path string) {
 			m.refresh()
 			m.open(e)
 		})
-	}()
-}
-
-// checkUpdate looks for a newer Cage, and says so where the version is shown.
-// Not finding out is not worth a word.
-func (m *manager) checkUpdate(current string) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if newer, err := engine.Newer(ctx, current); err == nil && newer != "" {
-			m.post(func() { m.newer.Set(newer) })
-		}
 	}()
 }

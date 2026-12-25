@@ -633,3 +633,61 @@ func TestBackupAndBack(t *testing.T) {
 	m.importFrom(filepath.Join(dir, "efi.vars"))
 	wait("a wrong file went unsaid", func() bool { return m.problem.Peek() == "不是 Cage 的备份文件" })
 }
+
+// A newer Cage is installed from here only with every environment stopped.
+func TestSelfUpdate(t *testing.T) {
+	m, tt := start(t, "zh")
+	done := make(chan string, 1)
+	var fail error
+	m.install = func(_ context.Context, report func(int)) error { report(40); return fail }
+	m.relaunch = func() { done <- "relaunched" }
+	m.page.Set(pageSettings)
+	m.newer.Set("9.0.0")
+	tt.Frame()
+	if _, ok := tt.Find("新版本 9.0.0 · 下载"); !ok {
+		t.Error("a build that cannot replace itself does not point at the download")
+	}
+	m.replaces.Set(true)
+	tt.Frame()
+
+	e, err := store.Save(store.Env{Name: "工作"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(store.EnvDir(e.ID), 0o700)
+	lock, err := store.Claim(e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(store.EnvDir(e.ID), "status.json"), []byte(`{"stage":"running"}`), 0o600)
+	m.selfUpdate()
+	if got := m.updating.Peek(); got.Busy || got.Problem != "请先停止所有环境" {
+		t.Fatalf("with one running: %+v", got)
+	}
+	lock.Close()
+
+	wait := func(what string, ready func() bool) {
+		t.Helper()
+		for range 500 {
+			tt.Frame()
+			if ready() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(what)
+	}
+	fail = errors.New("offline")
+	m.selfUpdate()
+	wait("the failure went unsaid", func() bool { return m.updating.Peek().Problem == "更新失败" })
+	shot(t, tt, "update-failed")
+
+	fail = nil
+	wait("still counted as busy", func() bool { return busy.Load() == 0 })
+	m.selfUpdate()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not relaunched")
+	}
+}

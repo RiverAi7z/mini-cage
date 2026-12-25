@@ -36,4 +36,12 @@ open build/darwin-arm64/Cage.app
 - **mihomo**：列出 GitHub 上的版本，下载后核对 SHA-256；也可选本地二进制或 `.gz`。存到数据目录的 `bin/mihomo`，环境下次启动时生效。
 - **系统镜像源**：Debian 官方、南京大学、瑞典 ACC，或自定义（镜像目录需含 `debian-13-generic-arm64.tar.xz` 和 `SHA512SUMS`）。校验清单来自同一个源，自定义源要选可信的。
 
+## 发布和自动更新
+
+```sh
+./release.sh   # DMG、签名的更新包和清单，都在 build/darwin-arm64
+```
+
+版本号在 `mygo.json`。发布时打标签 `v<版本号>`，把 `.dmg`、`.tar.gz` 和 `update-darwin-arm64.json` 一起传到 GitHub Release，并设为 latest：已安装的应用读这个清单，在设置页点“更新”即可换成新版（环境要先停止）。更新包用本机 `~/Library/Application Support/mygo/update-keys/cage/mygo-update.key` 签名，公钥在 `mygo.json` 里。私钥丢了，已安装的应用就收不到更新，请另行备份。
+
 `vm-browser/`、`webkit-test/` 是早期样机。
