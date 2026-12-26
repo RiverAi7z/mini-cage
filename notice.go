@@ -36,20 +36,25 @@ func (m *manager) tell(n notice) {
 	m.noticing.Set(true)
 }
 
+// wide has the buttons of the dialog share its whole width, as the system's do.
+func wide(button ui.Element) ui.Element {
+	return button.Style(s.Grow(1), s.Basis(0), s.Height(32), s.Radius(16), s.Justify(s.Center))
+}
+
 func (m *manager) noticeDialog() {
 	ui.Dialog(m.noticing, func(panel ui.Element) {
-		panel.Style(s.Width(320), s.MinWidth(0))
+		panel.Style(s.Width(280), s.MinWidth(0), s.Radius(20))
 		ui.Image(appIcon()).Style(s.Width(56), s.Height(56))
 		ui.Text(func() string { return m.notice.Get().Title }).Style(s.FontWeight(s.Bold), s.FontSize(15))
 		ui.Show(func() bool { return m.notice.Get().Detail != "" }, func() {
 			ui.Text(func() string { return m.notice.Get().Detail }).Style(s.TextColor(s.Palette.TextMuted))
 		})
-		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 			ui.Show(func() bool { return m.notice.Get().Action == "" }, func() {
-				ui.PrimaryButton(tr("好")).AutoFocus().OnClick(func() { m.noticing.Set(false) })
+				wide(ui.PrimaryButton(tr("好"))).AutoFocus().OnClick(func() { m.noticing.Set(false) })
 			}, func() {
-				ui.Button(tr("稍后")).OnClick(func() { m.noticing.Set(false) })
-				ui.PrimaryButton(func() string { return m.notice.Get().Action }).AutoFocus().OnClick(func() {
+				wide(ui.Button(tr("稍后"))).OnClick(func() { m.noticing.Set(false) })
+				wide(ui.PrimaryButton(func() string { return m.notice.Get().Action })).AutoFocus().OnClick(func() {
 					do := m.notice.Peek().Do
 					m.noticing.Set(false)
 					do()
