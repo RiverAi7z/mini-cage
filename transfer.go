@@ -45,7 +45,7 @@ func (m *manager) exportTo(id, path string, done func(path string)) {
 	busy.Add(1)
 	go func() {
 		defer busy.Add(-1)
-		err := store.Backup(id, path)
+		err := store.Backup(id, path, m.pack)
 		m.post(func() {
 			m.exporting.Set("")
 			if err != nil {

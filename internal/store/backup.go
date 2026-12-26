@@ -1,8 +1,9 @@
 package store
 
-// A backup is an archive of one environment: its settings, its disk, and the
-// files it shares with the Mac if those are its own. It holds the sign-ins and
-// the proxy's password.
+// A backup is an archive of one environment: its settings, its home folder,
+// and the files it shares with the Mac if those are its own. It holds the
+// sign-ins and the proxy's password. The system is not in it: the Mac it is
+// opened on has one. (Backups of Cage 0.3 and before hold the whole disk.)
 
 import (
 	"encoding/json"
@@ -19,20 +20,29 @@ import (
 
 const manifest = "env.json"
 
-// optional are the files of an environment that a backup carries when there.
+// HomeFile is the home folder in a backup, and in the folder of an environment
+// made from one until its system has it.
+const HomeFile = "home.tar"
+
+// optional are the files that came with the disk in an older backup.
 var optional = []string{"system", filepath.Join("ctl", "desktop-version"), filepath.Join("ctl", "browser-version")}
 
 var errNotBackup = errors.New("不是 Cage 的备份文件")
 
-// Backup writes a stopped environment to path.
-func Backup(id, path string) error {
+// Backup writes a stopped environment to path. pack gets the home folder out of
+// the environment in dir, as HomeFile in work.
+func Backup(id, path string, pack func(dir, work string) error) error {
 	e, err := Find(id)
 	if err != nil {
 		return err
 	}
 	dir := EnvDir(id)
+	there := func(name ...string) bool {
+		_, err := os.Stat(filepath.Join(append([]string{dir}, name...)...))
+		return err == nil
+	}
 	// Before the lock: one never started has no folder to lock in.
-	if _, err := os.Stat(filepath.Join(dir, "disk.raw")); err != nil {
+	if !there("disk.raw") && !there(HomeFile) {
 		return errors.New("还没有可导出的数据，请先启动一次")
 	}
 	lock, err := Claim(id)
@@ -44,7 +54,9 @@ func Backup(id, path string) error {
 	defer lock.Close()
 	// The lock is not an engine's: nothing is to be told anything.
 	os.Remove(filepath.Join(dir, "engine.pid"))
-	if _, err := os.Stat(filepath.Join(dir, "ctl", "home.tar")); err == nil {
+	// From a backup and not in use yet: what came is what goes.
+	untouched := there(HomeFile) && !there("system") && !there("ctl", "unpacked")
+	if !untouched && there("ctl", "home.tar") {
 		return errors.New("系统升级还没完成，请先启动一次")
 	}
 	staging, err := os.MkdirTemp(Root(), "export-*")
@@ -62,15 +74,15 @@ func Backup(id, path string) error {
 	if err := os.WriteFile(filepath.Join(staging, manifest), raw, 0o600); err != nil {
 		return err
 	}
-	args := []string{"-c", "-z", "--options", "gzip:compression-level=1", "-f", "-",
-		"-C", staging, manifest, "-C", dir, "disk.raw", "efi.vars"}
-	for _, name := range optional {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			args = append(args, name)
-		}
+	home := staging
+	if untouched {
+		home = dir
+	} else if err := pack(dir, staging); err != nil {
+		return err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "share")); err == nil && private {
-		args = append(args, "share")
+	args := []string{"-c", "-z", "-f", "-", "-C", staging, manifest, "-C", home, HomeFile}
+	if private && there("share") {
+		args = append(args, "-C", dir, "share")
 	}
 	part := path + ".partial"
 	out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -111,7 +123,8 @@ func Restore(path string) (Env, error) {
 		info, err := os.Lstat(filepath.Join(unpacked, name))
 		return err == nil && info.Mode().IsRegular()
 	}
-	if !regular(manifest) || !regular("disk.raw") || !regular("efi.vars") {
+	whole := regular("disk.raw") && regular("efi.vars")
+	if !regular(manifest) || !whole && !regular(HomeFile) {
 		return e, errNotBackup
 	}
 	raw, err := os.ReadFile(filepath.Join(unpacked, manifest))
@@ -151,13 +164,17 @@ func Restore(path string) (Env, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "ctl"), 0o700); err != nil {
 		return e, err
 	}
-	sparsen(filepath.Join(unpacked, "disk.raw"))
 	move := func(name string) error { return os.Rename(filepath.Join(unpacked, name), filepath.Join(dir, name)) }
-	err = errors.Join(move("disk.raw"), move("efi.vars"))
-	for _, name := range optional {
-		if regular(name) {
-			err = errors.Join(err, move(name))
+	if whole {
+		sparsen(filepath.Join(unpacked, "disk.raw"))
+		err = errors.Join(move("disk.raw"), move("efi.vars"))
+		for _, name := range optional {
+			if regular(name) {
+				err = errors.Join(err, move(name))
+			}
 		}
+	} else {
+		err = move(HomeFile)
 	}
 	if info, statErr := os.Lstat(filepath.Join(unpacked, "share")); statErr == nil && info.IsDir() {
 		err = errors.Join(err, move("share"))

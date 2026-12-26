@@ -220,6 +220,8 @@ var translations = map[string]string{
 	"数据没有搬进新系统，已换回原来的系统": "the data did not move, so the old system is back",
 	"不是 Cage 的备份文件":      "Not a Cage backup",
 	"导出失败":               "Export failed",
+	"环境里的数据没有取出来":        "the environment did not hand over its data",
+	"导入的数据没有搬进系统":        "The imported data did not move into the system",
 	"系统升级还没完成，请先启动一次":    "The system upgrade is not finished: start it once first",
 	"还没有可导出的数据，请先启动一次":   "Nothing to export yet: start it once first",
 }

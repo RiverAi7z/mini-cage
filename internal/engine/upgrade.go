@@ -41,6 +41,7 @@ func finishUpgrade(dir string) {
 		return
 	}
 	os.Remove(filepath.Join(dir, "ctl", "home.tar"))
+	os.Remove(filepath.Join(dir, store.HomeFile))
 	os.Remove(unpacked)
 }
 

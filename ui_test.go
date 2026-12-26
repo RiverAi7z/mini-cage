@@ -662,6 +662,9 @@ func TestBackupAndBack(t *testing.T) {
 		}
 		t.Fatal(what)
 	}
+	m.pack = func(_, work string) error {
+		return os.WriteFile(filepath.Join(work, store.HomeFile), []byte("home"), 0o600)
+	}
 	to, said := filepath.Join(t.TempDir(), "a.cage"), ""
 	m.exportTo(e.ID, to, func(path string) { said = path })
 	wait("not exported: "+m.problem.Peek(), func() bool { return said == to && m.exporting.Peek() == "" })

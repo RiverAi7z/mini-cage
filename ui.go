@@ -109,6 +109,8 @@ type manager struct {
 	appear func(string)
 	// launch opens an environment's window, starting it first if need be.
 	launch func(id string) error
+	// pack gets the home folder out of a stopped environment, for a backup.
+	pack func(dir, work string) error
 
 	rows     *ui.Signal[[]row]
 	page     *ui.Signal[int]
@@ -160,6 +162,7 @@ type manager struct {
 func newManager() *manager {
 	m := &manager{
 		launch:        engine.Start,
+		pack:          engine.Pack,
 		fetchReleases: engine.Releases,
 		appear:        appear,
 		rows:          ui.NewSignalFunc(load(), slices.Equal[[]row]),

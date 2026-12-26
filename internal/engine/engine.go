@@ -278,6 +278,10 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 	os.Remove(filepath.Join(ctl, "ready"))
 	os.Remove(filepath.Join(ctl, "unpack-failed"))
 	disk := filepath.Join(dir, "disk.raw")
+	fromBackup := imported(dir)
+	if fromBackup {
+		startOver(dir)
+	}
 	outdated := Outdated(env.ID)
 	// The system the data was moved from has had a run to be missed.
 	if exists(filepath.Join(dir, systemFile)) {
@@ -311,11 +315,12 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 		}
 		// An APFS clone: instant, and takes space only as it diverges.
 		for _, name := range []string{"efi.vars", "disk.raw"} {
-			from, to := filepath.Join(store.BaseDir(), name), filepath.Join(dir, name)
-			if out, err := exec.Command("/bin/cp", "-c", from, to+".part").CombinedOutput(); err != nil {
-				return fmt.Errorf("复制系统失败: %s", out)
+			if err := clone(filepath.Join(store.BaseDir(), name), filepath.Join(dir, name)); err != nil {
+				return err
 			}
-			if err := os.Rename(to+".part", to); err != nil {
+		}
+		if fromBackup {
+			if err := handOver(dir); err != nil {
 				return err
 			}
 		}
@@ -383,6 +388,10 @@ func run(ctx context.Context, env store.Env, dir string, resume, focus <-chan os
 	stopWatching()
 	finishUpgrade(dir)
 	if exists(filepath.Join(ctl, "unpack-failed")) {
+		if imported(dir) {
+			// The next start tries again, from the backup.
+			return errors.New("导入的数据没有搬进系统")
+		}
 		undoUpgrade(dir)
 		return errors.New("系统升级失败: 数据没有搬进新系统，已换回原来的系统")
 	}

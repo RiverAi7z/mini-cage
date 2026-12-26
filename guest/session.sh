@@ -5,11 +5,24 @@ SCALE=$(cat /mnt/ctl/scale 2>/dev/null || echo 2)
 # How far the start has got, for the host's progress bar.
 step() { echo "$1" > /mnt/ctl/step; }
 step session
-# The environment is moving to a newer system. All it keeps of its own is the
-# home folder, so the old system packs it up for the new one.
+# The environment is moving to a newer system, or into a backup. All it keeps of
+# its own is the home folder, so the old system packs it up for the new one:
+# without what Chrome and Claude download or build again by themselves, which is
+# nearly all of its size. The names under Claude are those it calls rebuildable;
+# sessiondata, next to the image of its own virtual machine, is not one.
 if [ "$TYPE" = pack ]; then
-  tar -C "$HOME" -cf /mnt/ctl/home.tar.part --exclude=./.cache --exclude='Code Cache' \
-      --exclude=GPUCache --exclude='Singleton*' .
+  CLAUDE=./.config/Claude
+  tar -C "$HOME" -cSf /mnt/ctl/home.tar.part --exclude=./.cache --exclude='Code Cache' \
+      --exclude=GPUCache --exclude=DawnGraphiteCache --exclude=DawnWebGPUCache --exclude='Singleton*' \
+      --exclude=./.Xauthority --exclude='./.xsession-errors*' \
+      --exclude='./.config/*/optimization_guide_model_store' --exclude='./.config/*/component_crx_cache' \
+      --exclude='./.config/*/CertificateRevocation' --exclude='./.config/*/Shared Dictionary' \
+      --exclude=$CLAUDE/Cache --exclude=$CLAUDE/claude-code --exclude=$CLAUDE/claude-code-fixed \
+      --exclude=$CLAUDE/claude-code-vm --exclude=$CLAUDE/ssh-cli-cache --exclude=$CLAUDE/uv-runtime \
+      --exclude="$CLAUDE/Extensions Update Cache" --exclude=$CLAUDE/dxt-staging \
+      --exclude=$CLAUDE/marketplace-plugin-assets --exclude=$CLAUDE/fcache --exclude=$CLAUDE/sentry \
+      --exclude=$CLAUDE/vm_bundles/warm --exclude="$CLAUDE/vm_bundles/*/rootfs.img*" \
+      --exclude="$CLAUDE/vm_bundles/*/vmlinuz*" --exclude="$CLAUDE/vm_bundles/*/initrd*" .
   # 1 is a file that changed as it was read.
   [ $? -le 1 ] && sync && mv /mnt/ctl/home.tar.part /mnt/ctl/home.tar
   sudo /usr/sbin/poweroff
@@ -25,6 +38,7 @@ if [ -f /mnt/ctl/home.tar ] && [ ! -e /mnt/ctl/unpacked ]; then
       mv "$HOME/.config/chromium" "$HOME/.config/google-chrome"
     fi
     sync
+    MOVED=1
     touch /mnt/ctl/unpacked
     rm -f /mnt/ctl/stage
   else
@@ -93,8 +107,10 @@ python3 /mnt/ctl/region.py prefs "$HOME/.config/google-chrome" "$LOCALE"
 shown() { (sleep 3; touch /mnt/ctl/ready) & }
 
 step desktop
-# The newest Chrome, unless the environment is to stay on the one it has.
-if [ "$(cat /mnt/ctl/hold-browser 2>/dev/null)" != 1 ]; then
+# The newest Chrome, unless the environment is to stay on the one it has. Data
+# that has just moved in may be from a newer one than the system came with, and
+# Chrome does not open that.
+if [ -n "$MOVED" ] || [ "$(cat /mnt/ctl/hold-browser 2>/dev/null)" != 1 ]; then
   echo update > /mnt/ctl/stage
   # An installed one still opens when the update cannot be had.
   sudo /usr/local/sbin/cage-install google-chrome-stable

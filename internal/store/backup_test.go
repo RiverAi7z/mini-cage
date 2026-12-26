@@ -2,12 +2,21 @@ package store
 
 import (
 	"bytes"
+	"crypto/rand"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
 )
+
+// packed stands in for the machine that packs the home folder.
+func packed(content string) func(dir, work string) error {
+	return func(_, work string) error {
+		return os.WriteFile(filepath.Join(work, HomeFile), []byte(content), 0o600)
+	}
+}
 
 func TestBackup(t *testing.T) {
 	t.Setenv("CAGE_DATA", t.TempDir())
@@ -16,28 +25,28 @@ func TestBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := filepath.Join(t.TempDir(), "work.cage")
-	if err := Backup(e.ID, to); err == nil {
+	if err := Backup(e.ID, to, packed("home")); err == nil {
 		t.Fatal("backed up an environment with nothing to back up")
 	}
-	// A disk that is mostly holes stays small, there and back.
 	dir := EnvDir(e.ID)
-	os.MkdirAll(dir, 0o700)
-	disk, err := os.Create(filepath.Join(dir, "disk.raw"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	disk.WriteAt([]byte("here"), 300<<20)
-	disk.Truncate(1 << 30)
-	disk.Close()
 	os.MkdirAll(filepath.Join(dir, "share"), 0o700)
 	os.MkdirAll(filepath.Join(dir, "ctl"), 0o700)
-	for name, content := range map[string]string{"efi.vars": "efi", "system": "6", "share/a.txt": "mine", "ctl/browser-version": "159"} {
+	// The disk does not go along, whatever is in it.
+	disk := make([]byte, 16<<20)
+	rand.Read(disk)
+	for name, content := range map[string]string{"disk.raw": string(disk), "efi.vars": "efi", "system": "6", "share/a.txt": "mine"} {
 		os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 	}
-	if err := Backup(e.ID, to); err != nil {
+	if err := Backup(e.ID, to, func(_, _ string) error { return errors.New("no") }); err == nil {
+		t.Fatal("backed up without the home folder")
+	}
+	if _, err := os.Stat(to); err == nil {
+		t.Fatal("a failed backup left a file")
+	}
+	if err := Backup(e.ID, to, packed("home")); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(to); err != nil || info.Mode().Perm() != 0o600 || info.Size() > 8<<20 {
+	if info, err := os.Stat(to); err != nil || info.Mode().Perm() != 0o600 || info.Size() > 64<<10 {
 		t.Fatalf("backup: %v, %v", info, err)
 	}
 	if Running(e.ID) {
@@ -51,9 +60,57 @@ func TestBackup(t *testing.T) {
 	if back.ID == e.ID || back.Name != "work 2" || back.Proxy != e.Proxy || back.Locale != "ja-JP" || !back.HoldBrowser || back.Workdir != "" {
 		t.Fatalf("restored %+v", back)
 	}
-	for _, name := range []string{"efi.vars", "system", "share/a.txt", "ctl/browser-version"} {
-		want, _ := os.ReadFile(filepath.Join(dir, name))
-		if got, err := os.ReadFile(filepath.Join(EnvDir(back.ID), name)); err != nil || string(got) != string(want) {
+	for name, want := range map[string]string{HomeFile: "home", "share/a.txt": "mine"} {
+		if got, err := os.ReadFile(filepath.Join(EnvDir(back.ID), name)); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+	// Marked, it would pass for one that has its data.
+	for _, name := range []string{"disk.raw", "system"} {
+		if _, err := os.Stat(filepath.Join(EnvDir(back.ID), name)); err == nil {
+			t.Errorf("%s came along", name)
+		}
+	}
+
+	// Not started yet, it can be written out again as it came.
+	again := filepath.Join(t.TempDir(), "again.cage")
+	if err := Backup(back.ID, again, packed("another")); err != nil {
+		t.Fatal(err)
+	}
+	third, err := Restore(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(EnvDir(third.ID), HomeFile)); string(got) != "home" {
+		t.Errorf("passed on %q", got)
+	}
+}
+
+// A backup of Cage 0.3 holds the whole disk. One that is mostly holes stays small.
+func TestRestoreWholeDisk(t *testing.T) {
+	t.Setenv("CAGE_DATA", t.TempDir())
+	from := t.TempDir()
+	os.Mkdir(filepath.Join(from, "ctl"), 0o700)
+	for name, content := range map[string]string{"env.json": `{"name":"old"}`, "efi.vars": "efi", "system": "6", "ctl/browser-version": "159"} {
+		os.WriteFile(filepath.Join(from, name), []byte(content), 0o600)
+	}
+	disk, err := os.Create(filepath.Join(from, "disk.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.WriteAt([]byte("here"), 300<<20)
+	disk.Truncate(1 << 30)
+	disk.Close()
+	path := filepath.Join(t.TempDir(), "old.cage")
+	if out, err := exec.Command("/usr/bin/tar", "-czf", path, "-C", from, "env.json", "disk.raw", "efi.vars", "system", "ctl/browser-version").CombinedOutput(); err != nil {
+		t.Fatalf("%s", out)
+	}
+	back, err := Restore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"efi.vars": "efi", "system": "6", "ctl/browser-version": "159"} {
+		if got, err := os.ReadFile(filepath.Join(EnvDir(back.ID), name)); err != nil || string(got) != want {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}

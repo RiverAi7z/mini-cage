@@ -3,11 +3,12 @@
 // no user in it yet, has a card as well.)
 //   CageVM --dir DIR --name NAME --relay HOST:PORT
 //   CageVM --dir DIR --install --seed ISO [--relay HOST:PORT]   (headless)
+//   CageVM --dir DIR --headless   (runs until the guest powers off, cut off)
 import AppKit
 import Virtualization
 
 var dirPath = "", envName = "Cage", relayAddress = "", seedPath = "", sharePath = ""
-var install = false
+var install = false, headless = false
 var english = false
 var appearance = ""
 // The machine's size; the system is installed with the usual one.
@@ -28,6 +29,7 @@ while !argv.isEmpty {
     case "--cpus": cpus = Int(argv.removeFirst()) ?? cpus
     case "--memory": memoryGB = Int(argv.removeFirst()) ?? memoryGB
     case "--install": install = true
+    case "--headless": headless = true
     default: break
     }
 }
@@ -170,7 +172,7 @@ func on(_ number: Int32, _ handler: @escaping () -> Void) {
     signalSources.append(source)
 }
 
-if install {
+if install || headless {
     final class Headless: NSObject, VZVirtualMachineDelegate {
         func guestDidStop(_ vm: VZVirtualMachine) { exit(0) }
         func virtualMachine(_ vm: VZVirtualMachine, didStopWithError error: Error) { print(error); exit(1) }
@@ -179,7 +181,7 @@ if install {
     let delegate = Headless()
     vm.delegate = delegate
     attachRelay(vm)
-    on(SIGTERM) { exit(1) } // an unfinished install is thrown away
+    on(SIGTERM) { exit(1) } // what is not finished is thrown away
     vm.start { if case .failure(let e) = $0 { print(e); exit(1) } }
     dispatchMain()
 }
